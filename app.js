@@ -9,7 +9,7 @@
   var KYO = ['凶', '大凶'];
   var LABELS = window.OCR ? window.OCR.labels : [];
 
-  var state = { records: [], photo: null, orig: null, photoUrl: null, urls: [] };
+  var state = { records: [], photo: null, orig: null, urls: { form: [], list: [], sheet: [] } };
 
   /* ───────── 共通 ───────── */
 
@@ -51,13 +51,14 @@
     return d.getFullYear() + '-' + m + '-' + day;
   }
 
-  function releaseUrls() {
-    state.urls.forEach(function (u) { URL.revokeObjectURL(u); });
-    state.urls = [];
+  /** 写真のURLは置き場所（form / list / sheet）ごとに持ち、描き直すたびにその分だけ解放する */
+  function releaseUrls(bucket) {
+    state.urls[bucket].forEach(function (u) { URL.revokeObjectURL(u); });
+    state.urls[bucket] = [];
   }
-  function objUrl(blob) {
+  function objUrl(blob, bucket) {
     var u = URL.createObjectURL(blob);
-    state.urls.push(u);
+    state.urls[bucket].push(u);
     return u;
   }
 
@@ -69,11 +70,30 @@
     var meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', v === 'dark' ? '#1D1A16' : '#B3424A');
   }
+  /** 保存した設定が無ければ、端末のダークモード設定に合わせる */
+  function currentTheme() {
+    var v = null;
+    try { v = localStorage.getItem('gsc.theme'); } catch (e) {}
+    if (v === 'dark' || v === 'light') return v;
+    return (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+  }
   function initTheme() {
-    applyTheme(localStorage.getItem('gsc.theme') || 'light');
+    applyTheme(currentTheme());
+    if (window.matchMedia) {
+      var mq = matchMedia('(prefers-color-scheme: dark)');
+      var follow = function () {
+        var saved = null;
+        try { saved = localStorage.getItem('gsc.theme'); } catch (e) {}
+        if (saved) return;
+        applyTheme(currentTheme());
+        if ($('#tab-stats').classList.contains('is-on')) renderStats();
+      };
+      if (mq.addEventListener) mq.addEventListener('change', follow);
+      else if (mq.addListener) mq.addListener(follow);
+    }
   }
   function toggleTheme() {
-    var next = (localStorage.getItem('gsc.theme') === 'dark') ? 'light' : 'dark';
+    var next = currentTheme() === 'dark' ? 'light' : 'dark';
     localStorage.setItem('gsc.theme', next);
     applyTheme(next);
     toast(next === 'dark' ? '夜の帖にしました' : '昼の帖にしました');
@@ -110,12 +130,13 @@
 
   function setPhoto(blob) {
     state.photo = blob;
+    if (!blob) state.orig = null;          // 前の写真の原本を読み取りに使わないように
     var pv = $('#preview');
     pv.innerHTML = '';
+    releaseUrls('form');
     if (blob) {
       var img = document.createElement('img');
-      state.photoUrl = objUrl(blob);
-      img.src = state.photoUrl;
+      img.src = objUrl(blob, 'form');
       img.alt = 'おみくじの写真';
       pv.appendChild(img);
       pv.classList.add('has');
@@ -211,7 +232,16 @@
     LABELS.forEach(function (L) { $('#s-' + L.key).value = ''; });
     $$('#f-keep .seg-b').forEach(function (b, i) { b.classList.toggle('is-on', i === 0); });
     setPhoto(null);
+    setEditing(false);
     $('#ocr-bar').hidden = true;
+  }
+
+  /** 書き直し中かどうかをボタンの文言で示す */
+  function setEditing(on) {
+    var b = $('#form button[type="submit"]');
+    if (b) b.textContent = on ? '書き改める' : '帖に納める';
+    var r = $('#btn-reset');
+    if (r) r.textContent = on ? '書き直しをやめる' : '入力を消す';
   }
 
   function fillForm(r) {
@@ -238,6 +268,8 @@
       b.classList.toggle('is-on', b.dataset.v === (r.keep || '持ち帰った'));
     });
     setPhoto(r.photo || null);
+    state.orig = r.photo || null;
+    setEditing(true);
     show('record');
     window.scrollTo(0, 0);
   }
@@ -452,6 +484,7 @@
       ? rows.length + '件' + (rows.length !== state.records.length ? '（全' + state.records.length + '件中）' : '')
       : '';
     var box = $('#list');
+    releaseUrls('list');
     if (!rows.length) {
       box.innerHTML = '<p class="empty">' + (state.records.length
         ? '条件に合うおみくじはありません。<br>絞り込みを変えてみてください。'
@@ -464,7 +497,7 @@
       b.className = 'mk';
       b.type = 'button';
       var th = r.photo
-        ? '<img src="' + objUrl(r.photo) + '" alt="">'
+        ? '<img src="' + objUrl(r.photo, 'list') + '" alt="" loading="lazy">'
         : '<span>写真なし</span>';
       b.innerHTML =
         '<span class="mk-th">' + th + '</span>' +
@@ -496,9 +529,10 @@
       });
       rows += row('メモ', r.memo);
       rows += row('行方', r.keep);
+      releaseUrls('sheet');
 
       $('#sheet-body').innerHTML =
-        (r.photo ? '<img class="dt-img" src="' + objUrl(r.photo) + '" alt="おみくじの写真">' : '') +
+        (r.photo ? '<img class="dt-img" src="' + objUrl(r.photo, 'sheet') + '" alt="おみくじの写真">' : '') +
         (r.fortune ? '<p style="text-align:center;margin:0 0 16px"><span class="badge big ' +
           badgeCls(r.fortune) + '">' + esc(r.fortune) + '</span></p>' : '') +
         '<dl style="margin:0">' + rows + '</dl>' +
@@ -516,14 +550,19 @@
           closeSheet(); toast('記録を消しました'); return reload();
         }).catch(function () { toast('削除できませんでした', true); });
       });
-    });
+      $('#sheet-close').focus();
+    }).catch(function () { toast('記録を開けませんでした', true); });
   }
 
-  function closeSheet() { $('#sheet').hidden = true; $('#sheet-body').innerHTML = ''; }
+  function closeSheet() {
+    $('#sheet').hidden = true;
+    $('#sheet-body').innerHTML = '';
+    releaseUrls('sheet');
+  }
 
   /* ───────── 指針 ───────── */
 
-  var STOP = ('こと もの これ それ あれ ため よう そう ところ とき 場合 자 事 物 今 人 方 気 心 少し 大変 大切 注意 用心 慎 吉凶 御籤 神様 神社 参拝')
+  var STOP = ('こと もの これ それ あれ ため よう そう ところ とき 場合 事 物 今 人 方 気 心 少し 大変 大切 注意 用心 慎 吉凶 御籤 神様 神社 参拝')
     .split(/\s+/);
 
   function keywords(rows, limit) {
@@ -532,7 +571,7 @@
       var txt = [r.summary || ''];
       if (r.sections) Object.keys(r.sections).forEach(function (k) { txt.push(r.sections[k]); });
       var s = txt.join(' ');
-      var words = (s.match(/[一-龥]{2,4}|[ァ-ヶー]{3,6}/g) || []);
+      var words = (s.match(/[一-龥々]{2,4}|[ァ-ヶー]{3,6}/g) || []);
       words.forEach(function (w) {
         if (STOP.indexOf(w) >= 0) return;
         cnt[w] = (cnt[w] || 0) + 1;
@@ -686,6 +725,9 @@
     if (RANK[f]) return cssVar('--shu');
     return cssVar('--mut');
   }
+  /** 同じ色の系統の中で見分けられるよう、運勢ごとに濃さを決める（凡例と円で共通） */
+  var SHADE = { '大吉': 1, '中吉': 1, '小吉': 0.8, '吉': 0.62, '末吉': 0.46, '凶': 1, '大凶': 0.66 };
+  function alphaOf(f) { return SHADE[f] || 0.55; }
 
   function drawPie(cv, data) {
     var g = prep(cv, 190), c = g.c;
@@ -699,7 +741,7 @@
       c.arc(cx, cy, r, a, a + sweep);
       c.closePath();
       c.fillStyle = colorOf(d.key);
-      c.globalAlpha = 1 - (i % 3) * 0.16;
+      c.globalAlpha = alphaOf(d.key);
       c.fill();
       c.globalAlpha = 1;
       c.strokeStyle = cssVar('--paper2');
@@ -805,10 +847,13 @@
     }).map(function (k) { return { key: k, n: fc[k] }; });
     var sData = Object.keys(sc).sort(function (a, b) { return sc[b] - sc[a]; })
       .map(function (k) { return { key: k, n: sc[k] }; });
-    var mData = Object.keys(mm).sort().map(function (k) {
+    var mKeys = Object.keys(mm).sort();
+    var manyYears = mKeys.length && mKeys[0].slice(0, 4) !== mKeys[mKeys.length - 1].slice(0, 4);
+    var mData = mKeys.map(function (k) {
       var a = mm[k];
+      var p = k.split('-');
       return {
-        label: Number(k.split('-')[1]) + '月',
+        label: (manyYears ? p[0].slice(2) + '/' : '') + Number(p[1]) + '月',
         v: a.reduce(function (s, v) { return s + v; }, 0) / a.length
       };
     });
@@ -816,7 +861,7 @@
     box.innerHTML =
       '<div class="chart"><h3>運勢の分布</h3><canvas id="cv-pie"></canvas>' +
         '<div class="legend">' + fData.map(function (d) {
-          return '<span><i style="background:' + colorOf(d.key) + '"></i>' +
+          return '<span><i style="background:' + colorOf(d.key) + ';opacity:' + alphaOf(d.key) + '"></i>' +
             esc(d.key) + ' ' + d.n + '</span>';
         }).join('') + '</div></div>' +
       '<div class="chart"><h3>月ごとの運勢の推移</h3><canvas id="cv-line"></canvas></div>' +
@@ -863,14 +908,31 @@
     }).catch(function (err) { toast(err.message || '書き出せませんでした', true); });
   }
 
+  /** 同じおみくじかどうかを見分ける鍵（日付・神社・番号・運勢・総評） */
+  function recKey(r) {
+    return [r.date, r.shrine, r.no, r.fortune, r.summary].map(function (v) {
+      return String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+    }).join('\u0001');
+  }
+
   function importAll(file) {
     if (!file) return;
+    var added = 0, skipped = 0;
     file.text().then(function (txt) {
-      var data = JSON.parse(txt);
+      var data;
+      try { data = JSON.parse(txt); }
+      catch (e) { throw new Error('ファイルを読めませんでした。御神籤帖で書き出したJSONを選んでください'); }
       var list = data && data.records;
       if (!Array.isArray(list)) throw new Error('この形式のファイルは読み込めません');
+      var have = {};
+      state.records.forEach(function (r) { have[recKey(r)] = 1; });
       return list.reduce(function (chain, r) {
         return chain.then(function () {
+          if (!r || typeof r !== 'object') { skipped++; return; }
+          var k = recKey(r);
+          if (have[k]) { skipped++; return; }
+          have[k] = 1;
+          added++;
           var o = Object.assign({}, r);
           delete o.id;
           var p = Promise.resolve(null);
@@ -883,9 +945,9 @@
             return DB.save(o);
           });
         });
-      }, Promise.resolve()).then(function () { return list.length; });
-    }).then(function (n) {
-      toast(n + '件を読み込みました');
+      }, Promise.resolve());
+    }).then(function () {
+      toast(added + '件を読み込みました' + (skipped ? '（同じ記録' + skipped + '件は省きました）' : ''));
       return reload();
     }).catch(function (err) {
       toast(err.message || '読み込めませんでした', true);
@@ -940,7 +1002,6 @@
   }
 
   function reload() {
-    releaseUrls();
     return DB.all().then(function (rows) {
       state.records = rows;
       fillFilters();
@@ -985,6 +1046,11 @@
     });
 
     $('#sheet-close').addEventListener('click', closeSheet);
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      if (!$('#sheet').hidden) closeSheet();
+      else if (!$('#tour').hidden) endTour();
+    });
     $('#sheet').addEventListener('click', function (e) {
       if (e.target === this) closeSheet();
     });
