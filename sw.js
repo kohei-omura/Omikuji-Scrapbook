@@ -1,5 +1,9 @@
-/* 御神籤帖 — Service Worker（Cache First） */
-var CACHE = 'goshinsencho-v1';
+/* 御神籤帖 — Service Worker
+   ・扱うのは同じサイトの画面ファイルだけ（Gemini APIなど外部への通信は素通し。
+     APIキー入りのURLや古いモデル一覧を控えないため）
+   ・画面（HTML）は通信優先：更新がすぐ届き、圏外では控えを出す
+   ・CSS/JS/画像は控えを即返し、裏で新しいものに入れ替える */
+var CACHE = 'goshinsencho-v2';
 var ASSETS = [
   './', './index.html', './style.css',
   './app.js', './db.js', './ocr.js',
@@ -11,7 +15,7 @@ self.addEventListener('install', function (e) {
   e.waitUntil(
     caches.open(CACHE).then(function (c) {
       return Promise.all(ASSETS.map(function (u) {
-        return c.add(u).catch(function () { /* 1つ欠けても導入は続行 */ });
+        return c.add(new Request(u, { cache: 'reload' })).catch(function () { /* 1つ欠けても導入は続行 */ });
       }));
     }).then(function () { return self.skipWaiting(); })
   );
@@ -27,22 +31,39 @@ self.addEventListener('activate', function (e) {
   );
 });
 
+function keep(req, res) {
+  if (res && res.status === 200 && res.type === 'basic') {
+    var copy = res.clone();
+    caches.open(CACHE).then(function (c) { return c.put(req, copy); }).catch(function () {});
+  }
+  return res;
+}
+
 self.addEventListener('fetch', function (e) {
   var req = e.request;
   if (req.method !== 'GET') return;
+  var url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;   // 外部（Gemini API等）は触らない
 
-  // Cache First：あれば即返し、無ければ取りに行って控える
+  if (req.mode === 'navigate') {
+    e.respondWith(
+      fetch(req).then(function (res) { return keep(req, res); }).catch(function () {
+        return caches.match(req).then(function (hit) {
+          return hit || caches.match('./index.html');
+        });
+      })
+    );
+    return;
+  }
+
   e.respondWith(
     caches.match(req).then(function (hit) {
-      if (hit) return hit;
-      return fetch(req).then(function (res) {
-        if (res && (res.status === 200 || res.type === 'opaque')) {
-          var copy = res.clone();
-          caches.open(CACHE).then(function (c) { c.put(req, copy).catch(function () {}); });
-        }
-        return res;
-      }).catch(function () {
-        if (req.mode === 'navigate') return caches.match('./index.html');
+      var net = fetch(req).then(function (res) { return keep(req, res); });
+      if (hit) {
+        e.waitUntil(net.catch(function () {}));
+        return hit;
+      }
+      return net.catch(function () {
         return new Response('', { status: 503, statusText: 'offline' });
       });
     })
