@@ -264,6 +264,17 @@ main{max-width:var(--w);margin:0 auto;padding:18px 14px 24px}
   background-position:calc(100% - 19px) 52%,calc(100% - 14px) 52%;
   background-size:5px 5px,5px 5px;background-repeat:no-repeat;
 }
+/* 日付欄：iPhoneでは独自の幅と中央寄せになり枠からはみ出すため、ほかの欄と揃える */
+.fld input[type="date"]{
+  -webkit-appearance:none;appearance:none;
+  display:block;min-width:0;max-width:100%;
+  line-height:1.4;text-align:left;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23A8812F' stroke-width='1.6' stroke-linecap='round'%3E%3Crect x='4' y='5.5' width='16' height='14' rx='2.5'/%3E%3Cpath d='M4 10h16M8.5 3.5v4M15.5 3.5v4'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 14px center;background-size:20px 20px;
+  padding-right:46px;
+}
+.fld input[type="date"]::-webkit-date-and-time-value{text-align:left;margin:0;min-height:1.4em}
+.fld input[type="date"]::-webkit-calendar-picker-indicator{opacity:0;cursor:pointer;width:28px;height:28px;margin-right:-34px}
 .fld input::placeholder,.fld textarea::placeholder{color:color-mix(in srgb,var(--mut) 70%,transparent)}
 .fld textarea{min-height:auto;line-height:1.75;resize:vertical}
 .fld input:focus,.fld select:focus,.fld textarea:focus{

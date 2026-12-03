@@ -3,7 +3,7 @@
      APIキー入りのURLや古いモデル一覧を控えないため）
    ・画面（HTML）は通信優先：更新がすぐ届き、圏外では控えを出す
    ・CSS/JS/画像は控えを即返し、裏で新しいものに入れ替える */
-var CACHE = 'goshinsencho-v3';
+var CACHE = 'goshinsencho-v4';
 var ASSETS = [
   './', './index.html', './style.css',
   './app.js', './db.js', './ocr.js',

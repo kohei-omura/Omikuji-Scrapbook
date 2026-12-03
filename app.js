@@ -68,7 +68,7 @@
     if (v === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
     else document.documentElement.removeAttribute('data-theme');
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', v === 'dark' ? '#1D1A16' : '#B3424A');
+    if (meta) meta.setAttribute('content', v === 'dark' ? '#3A1820' : '#B3424A');
   }
   /** 保存した設定が無ければ、端末のダークモード設定に合わせる */
   function currentTheme() {
