@@ -709,7 +709,7 @@
 
   function prep(cv, h) {
     var dpr = window.devicePixelRatio || 1;
-    var w = cv.parentNode.clientWidth - 30;
+    var w = cv.clientWidth || (cv.parentNode.clientWidth - 36);
     if (w < 120) w = 120;
     cv.width = w * dpr; cv.height = h * dpr;
     cv.style.height = h + 'px';
@@ -733,26 +733,30 @@
     var g = prep(cv, 190), c = g.c;
     var total = data.reduce(function (s, d) { return s + d.n; }, 0);
     if (!total) return;
-    var cx = g.w / 2, cy = 95, r = 72, a = -Math.PI / 2;
-    data.forEach(function (d, i) {
+    // 中を抜いた輪（硝子の地が透けるよう、中心は塗らない）
+    var cx = g.w / 2, cy = 95, r = 74, r0 = 46, a = -Math.PI / 2;
+    var gap = data.length > 1 ? 0.035 : 0;
+    data.forEach(function (d) {
       var sweep = d.n / total * Math.PI * 2;
-      c.beginPath();
-      c.moveTo(cx, cy);
-      c.arc(cx, cy, r, a, a + sweep);
-      c.closePath();
-      c.fillStyle = colorOf(d.key);
-      c.globalAlpha = alphaOf(d.key);
-      c.fill();
-      c.globalAlpha = 1;
-      c.strokeStyle = cssVar('--paper2');
-      c.lineWidth = 2;
-      c.stroke();
+      var s0 = a + gap / 2, s1 = a + sweep - gap / 2;
+      if (s1 > s0) {
+        c.beginPath();
+        c.arc(cx, cy, r, s0, s1);
+        c.arc(cx, cy, r0, s1, s0, true);
+        c.closePath();
+        c.fillStyle = colorOf(d.key);
+        c.globalAlpha = alphaOf(d.key);
+        c.fill();
+        c.globalAlpha = 1;
+      }
       a += sweep;
     });
-    c.beginPath();
-    c.arc(cx, cy, 34, 0, Math.PI * 2);
-    c.fillStyle = cssVar('--paper2');
-    c.fill();
+    // 光の縁
+    var hl = c.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
+    hl.addColorStop(0, 'rgba(255,255,255,.35)');
+    hl.addColorStop(0.5, 'rgba(255,255,255,0)');
+    c.beginPath(); c.arc(cx, cy, r, 0, Math.PI * 2); c.arc(cx, cy, r0, 0, Math.PI * 2, true);
+    c.fillStyle = hl; c.fill();
     c.fillStyle = cssVar('--sumi');
     c.font = '600 17px "Hiragino Mincho ProN", serif';
     c.textAlign = 'center';
@@ -783,18 +787,33 @@
       return;
     }
     var stepX = W / (pts.length - 1);
+    // 線の下にうすい光
+    var fillG = c.createLinearGradient(0, padT, 0, padT + H);
+    fillG.addColorStop(0, cssVar('--shu'));
+    fillG.addColorStop(1, 'rgba(0,0,0,0)');
+    c.beginPath();
+    pts.forEach(function (p, i) {
+      var x = padL + stepX * i, y = padT + H - (p.v - 1) / 6 * H;
+      i ? c.lineTo(x, y) : c.moveTo(x, y);
+    });
+    c.lineTo(padL + W, padT + H); c.lineTo(padL, padT + H); c.closePath();
+    c.globalAlpha = 0.18; c.fillStyle = fillG; c.fill(); c.globalAlpha = 1;
     c.beginPath();
     pts.forEach(function (p, i) {
       var x = padL + stepX * i, y = padT + H - (p.v - 1) / 6 * H;
       i ? c.lineTo(x, y) : c.moveTo(x, y);
     });
     c.strokeStyle = cssVar('--shu');
-    c.lineWidth = 2;
+    c.lineWidth = 2.2;
+    c.lineJoin = 'round';
+    c.shadowColor = cssVar('--shu'); c.shadowBlur = 8;
     c.stroke();
+    c.shadowBlur = 0;
     pts.forEach(function (p, i) {
       var x = padL + stepX * i, y = padT + H - (p.v - 1) / 6 * H;
-      c.beginPath(); c.arc(x, y, 3.5, 0, Math.PI * 2);
+      c.beginPath(); c.arc(x, y, 4, 0, Math.PI * 2);
       c.fillStyle = cssVar('--shu'); c.fill();
+      c.lineWidth = 1.5; c.strokeStyle = 'rgba(255,255,255,.85)'; c.stroke();
       if (i === 0 || i === pts.length - 1 || pts.length <= 6) {
         c.fillStyle = cssVar('--mut');
         c.font = '9.5px "Hiragino Mincho ProN", serif';
@@ -818,8 +837,14 @@
       var name = d.key.length > 7 ? d.key.slice(0, 7) + '…' : d.key;
       c.fillText(name, 0, y + 13);
       var bw = (g.w - labelW - 26) * (d.n / max);
-      c.fillStyle = cssVar('--shu');
-      c.fillRect(labelW, y + 3, Math.max(2, bw), 13);
+      var bg = c.createLinearGradient(labelW, 0, labelW + Math.max(2, bw), 0);
+      bg.addColorStop(0, cssVar('--kin'));
+      bg.addColorStop(1, cssVar('--shu'));
+      c.fillStyle = bg;
+      c.beginPath();
+      if (c.roundRect) c.roundRect(labelW, y + 3, Math.max(4, bw), 13, 6.5);
+      else c.rect(labelW, y + 3, Math.max(2, bw), 13);
+      c.fill();
       c.fillStyle = cssVar('--mut');
       c.font = '11px "Hiragino Mincho ProN", serif';
       c.fillText(String(d.n), labelW + Math.max(2, bw) + 6, y + 14);

@@ -32,7 +32,7 @@
 
 ```
 index.html        画面
-style.css         見た目（白×朱×金・明朝体）
+style.css         見た目（硝子調・朱×金×藍の光と青海波・明朝体）
 app.js            画面の動作
 db.js             IndexedDB
 ocr.js            Gemini APIでの読み取りと項目の割り当て
