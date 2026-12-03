@@ -220,7 +220,7 @@
 
 </main>
 
-<nav class="tabs" id="nav">
+<nav class="tabs" id="nav" aria-label="画面の切り替え">
   <button class="tb is-on" data-tab="record"><span>記録</span></button>
   <button class="tb" data-tab="list"><span>みくじ帖</span></button>
   <button class="tb" data-tab="guide"><span>指針</span></button>
@@ -229,7 +229,7 @@
 </nav>
 
 <!-- 詳細 -->
-<div id="sheet" class="sheet" hidden>
+<div id="sheet" class="sheet" role="dialog" aria-modal="true" aria-label="おみくじの詳細" hidden>
   <div class="sheet-in">
     <button id="sheet-close" class="sheet-x" aria-label="閉じる">×</button>
     <div id="sheet-body"></div>
@@ -248,7 +248,7 @@
   </div>
 </div>
 
-<div id="toast" class="toast" hidden></div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
 <script src="db.js"></script>
 <script src="ocr.js"></script>
