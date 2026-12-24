@@ -26,10 +26,11 @@ async function t(name, fn) {
       localStorage.setItem('gsc.geminiKey', 'test-key');
       localStorage.setItem('gsc.geminiModels', JSON.stringify([{ name: 'mock-flash' }]));
     });
-    const sent = [];
+    const sent = [], api = { reply: null };
     await page.route('https://generativelanguage.googleapis.com/**', async (route) => {
       const req = route.request();
       if (req.method() === 'POST') sent.push(JSON.parse(req.postData()).contents[0].parts[1].inline_data.data);
+      if (api.reply && await api.reply(route)) return;
       await route.fulfill({
         status: 200, contentType: 'application/json',
         headers: { 'access-control-allow-origin': '*' },
@@ -39,16 +40,22 @@ async function t(name, fn) {
     });
     await page.goto(url);
     await page.waitForFunction(() => window.DB && document.querySelector('#s-work'));
-    return { ctx, page, errs, sent };
+    return { ctx, page, errs, sent, api };
+  }
+
+  // 端末内の記録が条件を満たすまで待つ（非同期の条件は waitForFunction では待てない）
+  async function until(page, fn) {
+    for (let i = 0; i < 100; i++) { if (await page.evaluate(fn)) return; await page.waitForTimeout(80); }
+    throw new Error('待っても条件を満たしませんでした: ' + fn);
   }
 
   // 単色の画像（PNG）を作る
-  async function png(page, color) {
-    const d = await page.evaluate((c) => {
-      const cv = document.createElement('canvas'); cv.width = 40; cv.height = 60;
-      const x = cv.getContext('2d'); x.fillStyle = c; x.fillRect(0, 0, 40, 60);
+  async function png(page, color, w = 40, h = 60) {
+    const d = await page.evaluate(([c, w, h]) => {
+      const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+      const x = cv.getContext('2d'); x.fillStyle = c; x.fillRect(0, 0, w, h);
       return cv.toDataURL('image/png');
-    }, color);
+    }, [color, w, h]);
     return Buffer.from(d.split(',')[1], 'base64');
   }
 
@@ -142,12 +149,174 @@ async function t(name, fn) {
     await ctx.close();
   });
 
+  // 保存してある写真と小さな写真の大きさ
+  const sizes = (page) => page.evaluate(async () => {
+    const out = [];
+    for (const r of await DB.all()) {
+      const o = {};
+      for (const k of ['photo', 'thumb']) if (r[k]) { const b = await createImageBitmap(r[k]); o[k] = [b.width, b.height]; }
+      out.push(o);
+    }
+    return out;
+  });
+  const pick = async (page, buffer) => {
+    await page.setInputFiles('#pick-album', { name: 'a.png', mimeType: 'image/png', buffer });
+    await page.waitForSelector('#preview.has');
+  };
+
+  await t('写真は長辺2048pxで残り、小さな写真も付く。続けて押しても1件だけ納まる', async () => {
+    const { ctx, page, errs } = await fresh();
+    await pick(page, await png(page, '#c33', 2250, 3000));
+    await page.click('#rot-r');
+    await page.waitForFunction(() => { const i = document.querySelector('#preview img'); return i.naturalWidth === 2048 && i.naturalHeight === 1536; });
+    await page.fill('#f-shrine', '試し神社');
+    await page.evaluate(() => { const f = document.querySelector('#form'); f.requestSubmit(); f.requestSubmit(); });
+    await page.waitForSelector('.mk');
+    await page.waitForTimeout(300);
+    assert.deepStrictEqual(await sizes(page), [{ photo: [2048, 1536], thumb: [360, 270] }]);
+    assert.deepStrictEqual(errs, []);
+    await ctx.close();
+  });
+
+  await t('以前の記録にも小さな写真が付き、ほかの中身は変わらない', async () => {
+    const { ctx, page, errs } = await fresh();
+    const b64 = (await png(page, '#36c', 600, 800)).toString('base64');
+    await page.evaluate(async (b) => {
+      const bin = Uint8Array.from(atob(b), c => c.charCodeAt(0));
+      await DB.save({ date: '2026-05-01', shrine: '古い記録', memo: 'そのまま', photo: new Blob([bin], { type: 'image/png' }) });
+    }, b64);
+    await page.reload();
+    await until(page, () => DB.all().then(r => !!r[0].thumb));
+    assert.deepStrictEqual((await sizes(page))[0].thumb, [270, 360]);
+    const r = await page.evaluate(() => DB.all().then(r => ({ n: r.length, s: r[0].shrine, m: r[0].memo, size: r[0].photo.size })));
+    assert.deepStrictEqual(r, { n: 1, s: '古い記録', m: 'そのまま', size: Buffer.from(b64, 'base64').length });
+    assert.deepStrictEqual(errs, []);
+    await ctx.close();
+  });
+
+  await t('書き出して全部消し、読み込むと写真ごと元に戻る', async () => {
+    const { ctx, page, errs } = await fresh();
+    await pick(page, await png(page, '#c33', 600, 800));
+    await page.fill('#f-shrine', '控え神社');
+    await page.click('#form button[type="submit"]');
+    await page.waitForSelector('.mk');
+    const before = await page.evaluate(() => DB.all().then(async r => [...new Uint8Array(await r[0].photo.arrayBuffer())].join()));
+    await page.click('.tb[data-tab="settings"]');
+    assert.match(await page.textContent('#store-state'), /記録 1件／写真 1枚.*まだ取っていません/);
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#btn-export')]);
+    const txt = require('fs').readFileSync(await dl.path(), 'utf8');
+    const j = JSON.parse(txt);
+    assert.strictEqual(j.count, 1); assert.ok(!('thumb' in j.records[0]));
+    await page.click('#btn-clear');
+    await until(page, () => DB.all().then(r => r.length === 0));
+    await page.setInputFiles('#btn-import', { name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(txt) });
+    await until(page, () => DB.all().then(r => r.length === 1));
+    assert.strictEqual(await page.evaluate(() => DB.all().then(async r => [...new Uint8Array(await r[0].photo.arrayBuffer())].join())), before);
+    assert.deepStrictEqual(await sizes(page), [{ photo: [600, 800], thumb: [270, 360] }]);
+    assert.deepStrictEqual(errs, []);
+    await ctx.close();
+  });
+
+  await t('写真を大きく見る：二度押しと二本指で拡大し、Escで写真だけ閉じる', async () => {
+    const { ctx, page, errs } = await fresh();
+    await pick(page, await png(page, '#c33', 600, 800));
+    await page.fill('#f-shrine', '拡大神社');
+    await page.click('#form button[type="submit"]');
+    await page.click('.mk'); await page.click('#dt-zoom');
+    const scale = () => page.evaluate(() => new DOMMatrix(getComputedStyle(document.querySelector('#viewer img')).transform).a);
+    await page.waitForFunction(() => document.querySelector('#viewer img').naturalWidth > 0);
+    await page.mouse.dblclick(180, 400);
+    await page.waitForTimeout(400);
+    assert.ok(Math.abs(await scale() - 2.5) < 0.01, '二度押しの倍率 ' + await scale());
+    await page.mouse.dblclick(180, 400); await page.waitForTimeout(400);
+    assert.ok(Math.abs(await scale() - 1) < 0.01);
+    await page.evaluate(() => {
+      const el = document.querySelector('#viewer');
+      const f = (type, id, x, y) => el.dispatchEvent(new PointerEvent(type, { pointerId: id, clientX: x, clientY: y, bubbles: true }));
+      f('pointerdown', 11, 150, 400); f('pointerdown', 12, 200, 400);
+      f('pointermove', 12, 250, 400); f('pointerup', 11, 150, 400); f('pointerup', 12, 250, 400);
+    });
+    assert.ok(Math.abs(await scale() - 2) < 0.01, '二本指の倍率 ' + await scale());
+    await page.keyboard.press('Escape');
+    assert.strictEqual(await page.isVisible('#viewer'), false);
+    assert.strictEqual(await page.isVisible('#sheet'), true);
+    assert.deepStrictEqual(errs, []);
+    await ctx.close();
+  });
+
+  await t('Googleが混雑中なら別のモデルで読み取り、代役は覚えない', async () => {
+    const { ctx, page, errs, api } = await fresh();
+    const used = [];
+    api.reply = async (route) => {
+      used.push(route.request().url().match(/models\/([^:]+):/)[1]);
+      if (used.length > 1) return false;
+      await route.fulfill({ status: 503, headers: { 'access-control-allow-origin': '*' }, body: '{"error":{"message":"overloaded"}}' });
+      return true;
+    };
+    await pick(page, await png(page, '#c33'));
+    await page.click('#btn-ocr');
+    await page.waitForFunction(() => /読み取りました/.test(document.querySelector('#ocr-msg').textContent));
+    assert.strictEqual(used.length, 2); assert.strictEqual(used[0], 'mock-flash');
+    assert.strictEqual(await page.evaluate(() => OCR.getModel()), '');
+    assert.deepStrictEqual(errs, []);
+    await ctx.close();
+  });
+
+  await t('読み取り中に入力を消したら、遅れて届いた結果を書き込まない', async () => {
+    const { ctx, page, errs, api } = await fresh();
+    let go; const gate = new Promise(r => { go = r; });
+    api.reply = async () => { await gate; return false; };
+    await pick(page, await png(page, '#c33'));
+    await page.click('#btn-ocr');
+    await page.waitForFunction(() => /送っています/.test(document.querySelector('#ocr-msg').textContent));
+    await page.click('#btn-reset');
+    const got = page.waitForResponse(/generateContent/);
+    go(); await got; await page.waitForTimeout(300);
+    assert.strictEqual(await page.inputValue('#f-shrine'), '');
+    assert.strictEqual(await page.inputValue('#f-fortune'), '');
+    assert.deepStrictEqual(errs, []);
+    await ctx.close();
+  });
+
+  await t('70件あっても、下まで送れば全部の行が出る', async () => {
+    const { ctx, page, errs } = await fresh();
+    await page.evaluate(async () => { for (let i = 0; i < 70; i++) await DB.save({ date: '2026-01-01', shrine: 'S' + i, fortune: '吉' }); });
+    await page.reload(); await page.waitForFunction(() => document.querySelector('#s-work'));
+    await page.click('.tb[data-tab="list"]');
+    assert.ok(await page.locator('.mk').count() < 70);
+    for (let i = 0; i < 12; i++) { await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight)); await page.waitForTimeout(80); }
+    assert.strictEqual(await page.locator('.mk').count(), 70);
+    assert.strictEqual(await page.evaluate(() => new Set([...document.querySelectorAll('.mk-s')].map(x => x.textContent)).size), 70);
+    assert.deepStrictEqual(errs, []);
+    await ctx.close();
+  });
+
+  await t('Service Worker：圏外でも、電波が弱くて返事が来なくても画面が開く', async () => {
+    const own = await start(0);
+    const u = 'http://127.0.0.1:' + own.address().port + '/';
+    const ctx = await browser.newContext(); const page = await ctx.newPage();
+    await page.goto(u);
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    await page.reload(); await page.waitForTimeout(400);
+    // 返事をしないサーバーに変える（弱い電波のまね）
+    own.removeAllListeners('request'); own.on('request', () => {});
+    const t0 = Date.now();
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const ms = Date.now() - t0;
+    assert.strictEqual(await page.title(), '御神籤帖');
+    assert.ok(ms > 2500 && ms < 8000, ms + 'ms');
+    await ctx.setOffline(true);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    assert.ok(await page.waitForFunction(() => !!document.querySelector('#s-work')));
+    await ctx.close(); own.closeAllConnections(); own.close();
+  });
+
   await t('Service Workerは外部（Gemini API）への通信を控えない', async () => {
     const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'sw.js'), 'utf8');
     assert.ok(/url\.origin !== self\.location\.origin\) return/.test(src));
   });
 
-  await browser.close(); srv.close();
+  await browser.close(); srv.closeAllConnections(); srv.close();
   results.forEach(r => console.log(r[0] + '  ' + r[1]));
   const ng = results.filter(r => r[0] === 'NG').length;
   console.log(`\n${results.length - ng} / ${results.length} 通過`);
