@@ -62,6 +62,22 @@
       r.savedAt = Date.now();
       return tx('readwrite').then(function (st) { return wrap(st.put(r)); });
     },
+    /** 1件の一部だけを書き換える（読みと書きを同じ取引で行い、途中の書き直しを消さない） */
+    patch: function (id, change) {
+      return tx('readwrite').then(function (st) {
+        return new Promise(function (res, rej) {
+          var rq = st.get(Number(id));
+          rq.onerror = function () { rej(rq.error); };
+          rq.onsuccess = function () {
+            var r = rq.result, next = r && change(r);
+            if (!next) { res(false); return; }
+            var pq = st.put(next);
+            pq.onsuccess = function () { res(true); };
+            pq.onerror = function () { rej(pq.error); };
+          };
+        });
+      });
+    },
     remove: function (id) {
       return tx('readwrite').then(function (st) { return wrap(st.delete(Number(id))); });
     },

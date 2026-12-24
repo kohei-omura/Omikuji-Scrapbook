@@ -56,9 +56,9 @@
     try { return JSON.parse(ls(K_LIST) || '[]'); } catch (e) { return []; }
   }
 
-  /* ── 画像を長辺1024pxにしてBase64へ ── */
+  /* ── 画像を長辺1600pxに収めてBase64へ（細かい字がつぶれない大きさ） ── */
   function toBase64(blob, maxSide) {
-    maxSide = maxSide || 1024;
+    maxSide = maxSide || 1600;
     return new Promise(function (res, rej) {
       var url = URL.createObjectURL(blob);
       var img = new Image();
@@ -68,10 +68,12 @@
         var cw = Math.max(1, Math.round(w * sc)), ch = Math.max(1, Math.round(h * sc));
         var cv = document.createElement('canvas');
         cv.width = cw; cv.height = ch;
-        cv.getContext('2d').drawImage(img, 0, 0, cw, ch);
+        var c = cv.getContext('2d');
+        c.imageSmoothingQuality = 'high';
+        c.drawImage(img, 0, 0, cw, ch);
         URL.revokeObjectURL(url);
         var d;
-        try { d = cv.toDataURL('image/jpeg', 0.85); }
+        try { d = cv.toDataURL('image/jpeg', 0.9); }
         catch (e) { rej(new Error('写真を変換できませんでした')); return; }
         res({ data: d.slice(d.indexOf(',') + 1), mime: 'image/jpeg' });
       };
@@ -201,17 +203,25 @@
     return out;
   }
 
+  var TIMEOUT = 60000;
   function askOnce(model, img, key) {
+    var ac = window.AbortController ? new AbortController() : null, late = false;
+    var timer = setTimeout(function () { late = true; if (ac) ac.abort(); }, TIMEOUT);
     return fetch(BASE + '/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(key), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: ac ? ac.signal : undefined,
       body: JSON.stringify({
         contents: [{ parts: [{ text: PROMPT }, { inline_data: { mime_type: img.mime, data: img.data } }] }],
-        generationConfig: { temperature: 0.1, maxOutputTokens: 2048 }
+        // 考えてから答えるモデルは、考えた分も上限に数えられるため広めに取る
+        generationConfig: { temperature: 0.1, maxOutputTokens: 8192, responseMimeType: 'application/json' }
       })
     }).catch(function () {
-      throw new Error('通信できませんでした。電波の良い場所でお試しください');
+      clearTimeout(timer);
+      throw new Error(late ? '時間内に読み取れませんでした。もう一度お試しください'
+                           : '通信できませんでした。電波の良い場所でお試しください');
     }).then(function (r) {
+      clearTimeout(timer);
       if (!r.ok) {
         return r.text().catch(function () { return ''; }).then(function (b) {
           throw err(explain(r.status, b));
@@ -242,28 +252,29 @@
       }
 
       report(8, '写真を整えています');
-      return toBase64(blob, 1024).then(function (img) {
+      return toBase64(blob, 1600).then(function (img) {
         var list = candidates();
         // 一覧をまだ持っていなければ、先に調べる
         var pre = cachedList().length ? Promise.resolve() :
           listModels().then(function () { list = candidates(); }).catch(function () {});
         return pre.then(function () {
-          var lastErr = null, tried = [];
+          var lastErr = null, busy = 0;
           var step = function (i) {
             if (i >= list.length) {
               throw lastErr || new Error('使えるモデルが見つかりませんでした。設定でモデルを選び直してください');
             }
             var model = list[i];
-            tried.push(model);
             report(30 + Math.min(40, i * 12), 'おみくじを送っています（' + model + '）');
             return askOnce(model, img, key).then(function (j) {
-              setModel(model);                       // うまくいったモデルを覚える
+              if (!busy) setModel(model);            // うまくいったモデルを覚える（混雑での代役は覚えない）
               return j;
             }).catch(function (e) {
               lastErr = e;
               // モデル都合（提供終了・無料枠0）なら次の候補へ
               var skip = (e.status === 404) || (e.status === 429 && String(e.quota) === '0');
               if (skip) return step(i + 1);
+              // Google側の混雑なら、別のモデルを2つまで試す
+              if (e.status >= 500 && busy < 2 && i + 1 < list.length) { busy++; return step(i + 1); }
               throw e;
             });
           };

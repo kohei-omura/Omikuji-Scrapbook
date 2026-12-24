@@ -13,6 +13,18 @@
 <meta name="apple-mobile-web-app-title" content="御神籤帖">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="icon" href="icons/icon-192.png">
+<script>
+/* 夜の帖で開く時に一瞬白く光らないよう、描く前に色を決める */
+(function () {
+  try {
+    var t = localStorage.getItem('gsc.theme');
+    if (t === 'dark' || (t !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)) {
+      document.documentElement.setAttribute('data-theme', 'dark');
+      document.querySelector('meta[name="theme-color"]').setAttribute('content', '#3A1820');
+    }
+  } catch (e) {}
+})();
+</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -197,6 +209,7 @@
     <div class="card">
       <h3 class="ttl">控えを取る</h3>
       <p class="note">写真も含めた全記録を1つのファイルに書き出します。</p>
+      <p id="store-state" class="note store"></p>
       <button id="btn-export" class="btn btn-fill">書き出す（JSON）</button>
       <p class="note" style="margin-top:14px">書き出したファイルから戻します。いまの記録に追加されます。</p>
       <label class="btn btn-line">

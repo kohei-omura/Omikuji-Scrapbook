@@ -9,7 +9,7 @@
   var KYO = ['凶', '大凶'];
   var LABELS = window.OCR ? window.OCR.labels : [];
 
-  var state = { records: [], photo: null, orig: null, urls: { form: [], list: [], sheet: [] } };
+  var state = { records: [], photo: null, orig: null, deg: 0, job: 0, saving: false, urls: { form: [], list: [], sheet: [] } };
 
   /* ───────── 共通 ───────── */
 
@@ -102,23 +102,32 @@
 
   /* ───────── 写真 ───────── */
 
-  /** 長辺1280pxに収めてJPEGへ */
-  function shrink(file) {
+  var PHOTO = { max: 2048, q: 0.9 };     // 帖に残す写真（拡大しても字が読める大きさ）
+  var THUMB = { max: 360, q: 0.82 };     // 一覧用の小さな写真
+
+  /** 写真を長辺 max に収め、deg だけ回してJPEGにする */
+  function drawPhoto(blob, opt, deg) {
     return new Promise(function (res, rej) {
-      var url = URL.createObjectURL(file);
+      var url = URL.createObjectURL(blob);
       var img = new Image();
       img.onload = function () {
-        var max = 1280;
         var w = img.naturalWidth, h = img.naturalHeight;
-        var sc = Math.min(1, max / Math.max(w, h));
-        var cw = Math.round(w * sc), ch = Math.round(h * sc);
+        var sc = Math.min(1, opt.max / Math.max(w, h));
+        var dw = Math.max(1, Math.round(w * sc)), dh = Math.max(1, Math.round(h * sc));
+        var side = ((deg || 0) / 90) % 2 !== 0;
         var cv = document.createElement('canvas');
-        cv.width = cw; cv.height = ch;
-        cv.getContext('2d').drawImage(img, 0, 0, cw, ch);
+        cv.width = side ? dh : dw; cv.height = side ? dw : dh;
+        var c = cv.getContext('2d');
+        c.imageSmoothingEnabled = true;
+        c.imageSmoothingQuality = 'high';
+        c.translate(cv.width / 2, cv.height / 2);
+        c.rotate((deg || 0) * Math.PI / 180);
+        c.drawImage(img, -dw / 2, -dh / 2, dw, dh);
         URL.revokeObjectURL(url);
         cv.toBlob(function (b) {
+          cv.width = cv.height = 0;       // iPhoneで画像用メモリをすぐ返す
           if (b) res(b); else rej(new Error('写真を変換できませんでした'));
-        }, 'image/jpeg', 0.85);
+        }, 'image/jpeg', opt.q);
       };
       img.onerror = function () {
         URL.revokeObjectURL(url);
@@ -128,9 +137,32 @@
     });
   }
 
+  /** 一覧用の小さな写真。作れなくても保存は続ける */
+  function makeThumb(blob) {
+    return blob ? drawPhoto(blob, THUMB).catch(function () { return null; }) : Promise.resolve(null);
+  }
+
+  /** 小さな写真をまだ持たない記録（以前のもの）に、手の空いた時に付ける */
+  function backfillThumbs() {
+    var todo = state.records.filter(function (r) { return r.photo && !r.thumb; });
+    return todo.reduce(function (chain, r) {
+      return chain.then(function () {
+        return makeThumb(r.photo);
+      }).then(function (t) {
+        if (!t) return;
+        return DB.patch(r.id, function (cur) {
+          if (!cur.photo || cur.thumb || cur.savedAt !== r.savedAt) return null;
+          cur.thumb = t; return cur;
+        }).then(function (ok) { if (ok) r.thumb = t; });
+      }).then(function () {
+        return new Promise(function (res) { setTimeout(res, 16); });
+      });
+    }, Promise.resolve()).catch(function () { /* 次に開いた時にやり直す */ });
+  }
+
   function setPhoto(blob) {
     state.photo = blob;
-    if (!blob) state.orig = null;          // 前の写真の原本を読み取りに使わないように
+    if (!blob) { state.orig = null; state.deg = 0; }
     var pv = $('#preview');
     pv.innerHTML = '';
     releaseUrls('form');
@@ -138,6 +170,7 @@
       var img = document.createElement('img');
       img.src = objUrl(blob, 'form');
       img.alt = 'おみくじの写真';
+      img.addEventListener('click', function () { openViewer(img.src); });
       pv.appendChild(img);
       pv.classList.add('has');
       $('#rot-btns').hidden = false;
@@ -150,37 +183,30 @@
   }
 
 
-  /** 写真を90度ずつ回す（読み取りが合わないときの手直し用） */
+  /** 写真を90度ずつ回す。毎回もとの写真から描くので、何度回しても画質が落ちない */
   function rotatePhoto(deg) {
-    var src = state.photo;
-    if (!src) return;
-    var url = URL.createObjectURL(src);
-    var img = new Image();
-    img.onload = function () {
-      var cv = document.createElement('canvas');
-      cv.width = img.naturalHeight; cv.height = img.naturalWidth;
-      var c = cv.getContext('2d');
-      c.translate(cv.width / 2, cv.height / 2);
-      c.rotate(deg * Math.PI / 180);
-      c.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
-      URL.revokeObjectURL(url);
-      cv.toBlob(function (b) {
-        if (!b) { toast('写真を回せませんでした', true); return; }
-        state.orig = b;
-        setPhoto(b);
-      }, 'image/jpeg', 0.9);
-    };
-    img.onerror = function () { URL.revokeObjectURL(url); toast('写真を回せませんでした', true); };
-    img.src = url;
+    if (!state.orig) return;
+    state.deg = (state.deg + deg + 360) % 360;
+    usePhoto();
+  }
+
+  /** もとの写真から、帖に残す写真を作って表示する（後から選んだものを優先） */
+  function usePhoto() {
+    var job = ++state.job;
+    return drawPhoto(state.orig, PHOTO, state.deg).then(function (b) {
+      if (job === state.job) setPhoto(b);
+    }).catch(function (err) {
+      if (job === state.job) toast(err.message, true);
+    });
   }
 
   function onPick(e) {
     var f = e.target.files && e.target.files[0];
     e.target.value = '';
     if (!f) return;
-    if (!/^image\//.test(f.type)) { toast('画像ファイルを選んでください', true); return; }
-    state.orig = f;
-    shrink(f).then(setPhoto).catch(function (err) { toast(err.message, true); });
+    if (f.type && !/^image\//.test(f.type)) { toast('画像ファイルを選んでください', true); return; }
+    state.orig = f; state.deg = 0;
+    usePhoto();
   }
 
   /* ───────── 記録フォーム ───────── */
@@ -231,6 +257,7 @@
     $('#fld-custom').hidden = true;
     LABELS.forEach(function (L) { $('#s-' + L.key).value = ''; });
     $$('#f-keep .seg-b').forEach(function (b, i) { b.classList.toggle('is-on', i === 0); });
+    state.job++;
     setPhoto(null);
     setEditing(false);
     $('#ocr-bar').hidden = true;
@@ -267,8 +294,10 @@
     $$('#f-keep .seg-b').forEach(function (b) {
       b.classList.toggle('is-on', b.dataset.v === (r.keep || '持ち帰った'));
     });
+    state.job++;
     setPhoto(r.photo || null);
-    state.orig = r.photo || null;
+    state.orig = r.photo || null; state.deg = 0;
+    $('#ocr-bar').hidden = true;
     setEditing(true);
     show('record');
     window.scrollTo(0, 0);
@@ -281,15 +310,22 @@
     if (!rec.shrine && !rec.fortune && !rec.summary) {
       toast('神社名か運勢か総評のどれかは入れてください', true); return;
     }
-    DB.save(rec).then(function () {
+    if (state.saving) return;               // 続けて押しても二重に納めない
+    state.saving = true;
+    makeThumb(rec.photo).then(function (t) {
+      rec.thumb = t;
+      return DB.save(rec);
+    }).then(function () {
+      keepStorage();
       toast(rec.id ? '書き改めました' : '帖に納めました');
       resetForm();
       return reload();
     }).then(function () {
       show('list');
     }).catch(function (err) {
-      toast(err.message || '保存できませんでした', true);
-    });
+      toast(err && err.name === 'QuotaExceededError'
+        ? '端末の空きが足りず保存できませんでした' : ((err && err.message) || '保存できませんでした'), true);
+    }).then(function () { state.saving = false; });
   }
 
   /* ───────── 読み取り ───────── */
@@ -312,10 +348,13 @@
     bar.hidden = false; fill.style.width = '0%'; msg.textContent = '準備しています…';
     $('#btn-ocr').disabled = true;
 
-    OCR.run(state.orig || state.photo, function (pct, label) {
+    var job = state.job;                    // 途中で別の記録に移ったら、結果を書き込まない
+    OCR.run(state.photo, function (pct, label) {
+      if (job !== state.job) return;
       fill.style.width = pct + '%';
       msg.textContent = label + '（' + pct + '％）';
     }).then(function (p) {
+      if (job !== state.job) return;
       var filled = [];
       if (p.shrine && !$('#f-shrine').value) { $('#f-shrine').value = p.shrine; filled.push('神社名'); }
       if (p.no && !$('#f-no').value) { $('#f-no').value = p.no; filled.push('番号'); }
@@ -343,6 +382,7 @@
       renderModels();
       toast(filled.length ? '読み取りました。内容を確かめてください' : '項目を読み取れませんでした', !filled.length);
     }).catch(function (err) {
+      if (job !== state.job) return;
       bar.hidden = true;
       toast(err.message || '読み取れませんでした', true);
       if (err && err.needKey) {
@@ -478,7 +518,9 @@
     return rows;
   }
 
+  var PAGE = 30, listWatch = null;          // 一覧は30件ずつ描き足す
   function renderList() {
+    if (listWatch) { listWatch.disconnect(); listWatch = null; }
     var rows = filtered();
     $('#list-count').textContent = state.records.length
       ? rows.length + '件' + (rows.length !== state.records.length ? '（全' + state.records.length + '件中）' : '')
@@ -492,12 +534,29 @@
       return;
     }
     box.innerHTML = '';
-    rows.forEach(function (r) {
+    var at = 0;
+    function more() {
+      var frag = document.createDocumentFragment();
+      rows.slice(at, at + PAGE).forEach(function (r) { frag.appendChild(rowOf(r)); });
+      at += PAGE;
+      box.appendChild(frag);
+      if (at >= rows.length) return;
+      if (!window.IntersectionObserver) { more(); return; }
+      listWatch = new IntersectionObserver(function (es) {
+        if (!es[0].isIntersecting) return;
+        listWatch.disconnect(); more();
+      }, { rootMargin: '1200px 0px' });
+      listWatch.observe(box.lastElementChild);
+    }
+    more();
+  }
+
+  function rowOf(r) {
       var b = document.createElement('button');
       b.className = 'mk';
       b.type = 'button';
       var th = r.photo
-        ? '<img src="' + objUrl(r.photo, 'list') + '" alt="" loading="lazy">'
+        ? '<img src="' + objUrl(r.thumb || r.photo, 'list') + '" alt="" loading="lazy" decoding="async">'
         : '<span>写真なし</span>';
       b.innerHTML =
         '<span class="mk-th">' + th + '</span>' +
@@ -508,8 +567,7 @@
           (r.summary ? '<span class="mk-x">' + esc(r.summary.replace(/\n/g, ' ')) + '</span>' : '') +
         '</span>';
       b.addEventListener('click', function () { openDetail(r.id); });
-      box.appendChild(b);
-    });
+      return b;
   }
 
   function openDetail(id) {
@@ -532,7 +590,8 @@
       releaseUrls('sheet');
 
       $('#sheet-body').innerHTML =
-        (r.photo ? '<img class="dt-img" src="' + objUrl(r.photo, 'sheet') + '" alt="おみくじの写真">' : '') +
+        (r.photo ? '<button type="button" class="dt-zoom" id="dt-zoom" aria-label="写真を大きく見る">' +
+          '<img class="dt-img" src="' + objUrl(r.photo, 'sheet') + '" alt="おみくじの写真"><span>大きく見る</span></button>' : '') +
         (r.fortune ? '<p style="text-align:center;margin:0 0 16px"><span class="badge big ' +
           badgeCls(r.fortune) + '">' + esc(r.fortune) + '</span></p>' : '') +
         '<dl style="margin:0">' + rows + '</dl>' +
@@ -541,6 +600,9 @@
           '<button class="btn btn-danger" id="dt-del">この記録を消す</button>' +
         '</div>';
       $('#sheet').hidden = false;
+      if ($('#dt-zoom')) $('#dt-zoom').addEventListener('click', function () {
+        openViewer($('#dt-zoom img').src);
+      });
       $('#dt-edit').addEventListener('click', function () {
         closeSheet(); fillForm(r);
       });
@@ -558,6 +620,99 @@
     $('#sheet').hidden = true;
     $('#sheet-body').innerHTML = '';
     releaseUrls('sheet');
+  }
+
+  /* ───────── 写真を大きく見る（二本指・二度押し・ホイールで拡大） ───────── */
+
+  var vw = { el: null, img: null, s: 1, x: 0, y: 0, pts: {}, tap: 0, moved: false, back: null };
+
+  function viewerApply() {
+    var W = vw.el.clientWidth, H = vw.el.clientHeight;
+    var mx = Math.max(0, (vw.img.offsetWidth * vw.s - W) / 2);
+    var my = Math.max(0, (vw.img.offsetHeight * vw.s - H) / 2);
+    vw.x = Math.max(-mx, Math.min(mx, vw.x));
+    vw.y = Math.max(-my, Math.min(my, vw.y));
+    vw.img.style.transform = 'translate(' + vw.x + 'px,' + vw.y + 'px) scale(' + vw.s + ')';
+  }
+  /** 画面上の点 (px, py) を動かさずに倍率を変える */
+  function viewerZoom(px, py, s) {
+    s = Math.max(1, Math.min(6, s));
+    var dx = px - vw.el.clientWidth / 2, dy = py - vw.el.clientHeight / 2;
+    vw.x = dx - (dx - vw.x) * s / vw.s;
+    vw.y = dy - (dy - vw.y) * s / vw.s;
+    vw.s = s;
+    viewerApply();
+  }
+  function viewerPts() { return Object.keys(vw.pts).map(function (k) { return vw.pts[k]; }); }
+
+  function buildViewer() {
+    var el = document.createElement('div');
+    el.id = 'viewer'; el.className = 'viewer'; el.hidden = true;
+    el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true');
+    el.setAttribute('aria-label', '写真の拡大表示');
+    el.innerHTML = '<img alt="おみくじの写真" draggable="false">' +
+      '<button type="button" class="sheet-x" aria-label="閉じる">×</button>' +
+      '<p class="viewer-tip">二本指か二度押しで拡大</p>';
+    document.body.appendChild(el);
+    vw.el = el; vw.img = $('img', el);
+    $('button', el).addEventListener('click', closeViewer);
+    el.addEventListener('pointerdown', function (e) {
+      if (e.target.closest('button')) return;
+      try { el.setPointerCapture(e.pointerId); } catch (x) {}
+      if (!viewerPts().length) vw.moved = false; else vw.moved = true;
+      vw.pts[e.pointerId] = { x: e.clientX, y: e.clientY };
+      vw.img.classList.remove('ease');
+    });
+    el.addEventListener('pointermove', function (e) {
+      var p = vw.pts[e.pointerId];
+      if (!p) return;
+      var a = viewerPts();
+      if (a.length === 2) {
+        var o = a[0] === p ? a[1] : a[0];
+        var d0 = Math.hypot(p.x - o.x, p.y - o.y) || 1;
+        var d1 = Math.hypot(e.clientX - o.x, e.clientY - o.y);
+        vw.x += (e.clientX - p.x) / 2; vw.y += (e.clientY - p.y) / 2;
+        viewerZoom((e.clientX + o.x) / 2, (e.clientY + o.y) / 2, vw.s * d1 / d0);
+      } else if (a.length === 1) {
+        if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > 4) vw.moved = true;
+        vw.x += e.clientX - p.x; vw.y += e.clientY - p.y;
+        viewerApply();
+      }
+      p.x = e.clientX; p.y = e.clientY;
+    });
+    var up = function (e) {
+      if (!vw.pts[e.pointerId]) return;
+      delete vw.pts[e.pointerId];
+      if (e.type === 'pointercancel' || vw.moved || viewerPts().length) return;
+      var now = Date.now();
+      if (now - vw.tap < 320) {
+        vw.tap = 0;
+        vw.img.classList.add('ease');
+        viewerZoom(e.clientX, e.clientY, vw.s > 1.05 ? 1 : 2.5);
+      } else vw.tap = now;
+    };
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+    el.addEventListener('wheel', function (e) {
+      e.preventDefault();
+      vw.img.classList.remove('ease');
+      viewerZoom(e.clientX, e.clientY, vw.s * Math.exp(-e.deltaY / 300));
+    }, { passive: false });
+  }
+
+  function openViewer(src) {
+    if (!vw.el) buildViewer();
+    vw.back = document.activeElement;
+    vw.s = 1; vw.x = 0; vw.y = 0; vw.pts = {}; vw.tap = 0;
+    vw.img.style.transform = '';
+    vw.img.src = src;
+    vw.el.hidden = false;
+    $('button', vw.el).focus({ preventScroll: true });
+  }
+  function closeViewer() {
+    vw.el.hidden = true;
+    vw.img.removeAttribute('src');
+    if (vw.back && vw.back.focus) vw.back.focus({ preventScroll: true });
   }
 
   /* ───────── 指針 ───────── */
@@ -909,28 +1064,59 @@
   }
 
   function exportAll() {
+    var b = $('#btn-export');
+    b.disabled = true;
     DB.all().then(function (rows) {
       if (!rows.length) { toast('書き出す記録がありません', true); return null; }
-      return Promise.all(rows.map(function (r) {
-        var o = Object.assign({}, r);
-        delete o.photo;
-        if (!r.photo) return Promise.resolve(o);
-        return blobToDataUrl(r.photo).then(function (d) { o.photoData = d; return o; });
-      })).then(function (list) {
-        var data = {
-          app: '御神籤帖', version: 1,
-          exportedAt: new Date().toISOString(),
-          count: list.length, records: list
-        };
-        var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      // 1件ずつ部品にしてつなぐ（全部を一つの長い文字列にすると、写真が多い時に端末の記憶が足りなくなる）
+      var parts = [JSON.stringify({
+        app: '御神籤帖', version: 1, exportedAt: new Date().toISOString(), count: rows.length
+      }).slice(0, -1) + ',"records":[\n'];
+      return rows.reduce(function (chain, r, i) {
+        return chain.then(function () {
+          return r.photo ? blobToDataUrl(r.photo) : null;
+        }).then(function (d) {
+          var o = Object.assign({}, r);
+          delete o.photo; delete o.thumb;
+          if (d) o.photoData = d;
+          parts.push(new Blob([(i ? ',\n' : '') + JSON.stringify(o)]));
+        });
+      }, Promise.resolve()).then(function () {
+        parts.push('\n]}');
         var a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
+        a.href = URL.createObjectURL(new Blob(parts, { type: 'application/json' }));
         a.download = 'goshinsencho-' + today() + '.json';
         document.body.appendChild(a); a.click();
-        setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
-        toast(list.length + '件を書き出しました');
+        setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 60000);
+        try { localStorage.setItem('gsc.lastExport', today()); } catch (e) {}
+        renderStorage();
+        toast(rows.length + '件を書き出しました');
       });
-    }).catch(function (err) { toast(err.message || '書き出せませんでした', true); });
+    }).catch(function (err) { toast(err.message || '書き出せませんでした', true); })
+      .then(function () { b.disabled = false; });
+  }
+
+  /* ───────── 保存場所の見張り ───────── */
+
+  /** ブラウザの自動整理で記録が消されないよう、端末に頼む */
+  function keepStorage() {
+    if (!navigator.storage || !navigator.storage.persist) return Promise.resolve(false);
+    return navigator.storage.persist().catch(function () { return false; });
+  }
+  function renderStorage() {
+    var el = $('#store-state');
+    if (!el) return;
+    var n = 0, bytes = 0, last = '';
+    state.records.forEach(function (r) { if (r.photo) { n++; bytes += r.photo.size || 0; } });
+    try { last = localStorage.getItem('gsc.lastExport') || ''; } catch (e) {}
+    var base = '記録 ' + state.records.length + '件／写真 ' + n + '枚（約' + (bytes / 1048576).toFixed(1) + 'MB）／最後の控え：' +
+      (last ? fmtDate(last) : 'まだ取っていません');
+    el.textContent = base;
+    if (navigator.storage && navigator.storage.persisted) {
+      navigator.storage.persisted().then(function (ok) {
+        if (ok) el.textContent = base + '／自動整理から保護されています';
+      }).catch(function () {});
+    }
   }
 
   /** 同じおみくじかどうかを見分ける鍵（日付・神社・番号・運勢・総評） */
@@ -959,7 +1145,7 @@
           have[k] = 1;
           added++;
           var o = Object.assign({}, r);
-          delete o.id;
+          delete o.id; delete o.photo; delete o.thumb;
           var p = Promise.resolve(null);
           if (o.photoData) {
             p = fetch(o.photoData).then(function (res) { return res.blob(); }).catch(function () { return null; });
@@ -967,6 +1153,9 @@
           delete o.photoData;
           return p.then(function (blob) {
             if (blob) o.photo = blob;
+            return makeThumb(blob);
+          }).then(function (t) {
+            if (t) o.thumb = t;
             return DB.save(o);
           });
         });
@@ -1023,14 +1212,16 @@
     if (name === 'guide') renderGuide();
     if (name === 'stats') renderStats();
     if (name === 'list') { fillFilters(); renderList(); }
+    if (name === 'settings') renderStorage();
     window.scrollTo(0, 0);
   }
 
   function reload() {
     return DB.all().then(function (rows) {
       state.records = rows;
+      renderStorage();
       fillFilters();
-      renderList();
+      if ($('#tab-list').classList.contains('is-on')) renderList();
       return fillShrineOptions();
     });
   }
@@ -1073,7 +1264,8 @@
     $('#sheet-close').addEventListener('click', closeSheet);
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
-      if (!$('#sheet').hidden) closeSheet();
+      if (vw.el && !vw.el.hidden) closeViewer();
+      else if (!$('#sheet').hidden) closeSheet();
       else if (!$('#tour').hidden) endTour();
     });
     $('#sheet').addEventListener('click', function (e) {
@@ -1117,6 +1309,7 @@
 
     reload().then(function () {
       if (!localStorage.getItem('gsc.tour')) showTour(0);
+      setTimeout(backfillThumbs, 1200);
     }).catch(function (err) {
       toast(err.message || '記録を読み込めませんでした', true);
     });
