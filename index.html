@@ -144,6 +144,8 @@
   <section id="tab-list" class="tab">
     <h2 class="sec">みくじ帖</h2>
     <div class="card filters">
+      <label class="fld"><span>言葉で探す</span>
+        <input type="search" id="q-word" placeholder="例：旅行　総評やメモの中も探します" autocomplete="off" enterkeyhint="search"></label>
       <div class="fld-row">
         <label class="fld"><span>神社</span>
           <select id="q-shrine"><option value="">すべて</option></select></label>
@@ -160,7 +162,8 @@
           </select></label>
       </div>
     </div>
-    <p id="list-count" class="count"></p>
+    <div class="count-row"><p id="list-count" class="count" aria-live="polite"></p>
+      <button type="button" id="q-clear" class="link" hidden>絞り込みを消す</button></div>
     <div id="list" class="list"></div>
   </section>
 

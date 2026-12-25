@@ -194,7 +194,7 @@
   function usePhoto() {
     var job = ++state.job;
     var p = state.pending = drawPhoto(state.orig, PHOTO, state.deg).then(function (b) {
-      if (job === state.job) setPhoto(b);
+      if (job === state.job) { setPhoto(b); draft.photo = true; touched(); }
     }).catch(function (err) {
       if (job !== state.job) return null;
       state.orig = state.photo; state.deg = 0;   // 前の写真があれば、それに戻る
@@ -267,6 +267,7 @@
   }
 
   function resetForm() {
+    dropDraft();
     $('#form').reset();
     $('#f-id').value = '';
     $('#f-date').value = today();
@@ -279,6 +280,42 @@
     $('#ocr-bar').hidden = true;
   }
 
+  /* 書きかけ：iPhoneはカメラや別のアプリに移った間にアプリを閉じることがあるため、
+     入力の途中を端末に置き、次に開いた時に戻す。納めるか消すと片づける */
+  var draft = { on: false, photo: true, timer: null };   // photo … 写真も置き直す必要があるか
+
+  function touched() {
+    draft.on = true;
+    clearTimeout(draft.timer);
+    draft.timer = setTimeout(keepDraft, 200);
+  }
+  function keepDraft() {
+    clearTimeout(draft.timer); draft.timer = null;
+    if (!draft.on) return;
+    var f = readForm(), p = draft.photo ? f.photo : undefined;
+    delete f.photo;
+    draft.photo = false;
+    DB.draft.save(f, p).catch(function () { draft.photo = true; /* 置けなくても入力は続けられる */ });
+  }
+  function dropDraft() {
+    clearTimeout(draft.timer);
+    draft = { on: false, photo: true, timer: null };
+    DB.draft.clear().catch(function () {});
+  }
+  function restoreDraft() {
+    return DB.draft.get().then(function (d) {
+      if (!d || draft.on || state.pending || $('#f-id').value) return;
+      var f = d.form;
+      var any = f.shrine || f.no || f.fortune || f.summary || f.memo || d.photo || Object.keys(f.sections || {}).length;
+      if (!any) return;
+      // 書き直していた記録がもう無ければ、新しい記録として続ける
+      if (f.id && !state.records.some(function (r) { return r.id === Number(f.id); })) f.id = '';
+      putForm(Object.assign({}, f, { photo: d.photo }));
+      draft.on = true; draft.photo = false;
+      toast('書きかけの続きを戻しました');
+    }).catch(function () {});
+  }
+
   /** 書き直し中かどうかをボタンの文言で示す */
   function setEditing(on) {
     var b = $('#form button[type="submit"]');
@@ -288,7 +325,14 @@
   }
 
   function fillForm(r) {
-    $('#f-id').value = r.id;
+    if (draft.on && !confirm('書きかけの入力があります。消して、この記録を書き直しますか？')) return;
+    dropDraft();
+    putForm(r);
+    show('record');
+  }
+
+  function putForm(r) {
+    $('#f-id').value = r.id || '';
     $('#f-date').value = r.date || today();
     $('#f-shrine').value = r.shrine || '';
     $('#f-no').value = r.no || '';
@@ -314,9 +358,7 @@
     setPhoto(r.photo || null);
     state.orig = r.photo || null; state.deg = 0;
     $('#ocr-bar').hidden = true;
-    setEditing(true);
-    show('record');
-    window.scrollTo(0, 0);
+    setEditing(!!r.id);
   }
 
   function submitForm(e) {
@@ -337,6 +379,7 @@
       keepStorage();
       toast(rec.id ? '書き改めました' : '帖に納めました');
       resetForm();
+      if (!rec.id) clearFilters();          // 納めたばかりの一枚が、絞り込みで隠れないように
       return reload();
     }).then(function () {
       show('list');
@@ -388,6 +431,7 @@
       put('#f-fortune', p.fortune, '運勢');
       put('#f-summary', p.summary, '総評');
       LABELS.forEach(function (L) { put('#s-' + L.key, p.sections[L.key], L.label); });
+      if (filled.length) touched();
       fill.style.width = '100%';
       var needF = !p.fortune && !$('#f-fortune').value;
       if (needF) {
@@ -523,14 +567,43 @@
     });
   }
 
+  /** 探す時の表記ゆれをそろえる（全角半角・大文字小文字・ひらがなカタカナ） */
+  function plain(v) {
+    return String(v == null ? '' : v).normalize('NFKC').toLowerCase().replace(/[ァ-ヶ]/g, function (c) {
+      return String.fromCharCode(c.charCodeAt(0) - 96);
+    });
+  }
+  function words() { return plain($('#q-word').value).split(/\s+/).filter(Boolean); }
+  /** 探す対象の欄を [見出し, 中身] で並べる */
+  function fieldsOf(r) {
+    return [['総評', r.summary]].concat(LABELS.map(function (L) {
+      return [L.label, r.sections && r.sections[L.key]];
+    }), [['メモ', r.memo], ['神社', r.shrine], ['番号', r.no], ['運勢', r.fortune]])
+      .filter(function (f) { return f[1]; });
+  }
+  /** 言葉が見つかった欄を返す（総評より後ろの欄で見つかった時だけ、見出しも付ける） */
+  function hitText(r, ws) {
+    var hit = ws.length && fieldsOf(r).filter(function (f) {
+      return ws.some(function (w) { return plain(f[1]).indexOf(w) >= 0; });
+    })[0];
+    return hit && ['総評', '神社', '番号', '運勢'].indexOf(hit[0]) < 0 ? hit[0] + '：' + hit[1] : (r.summary || '');
+  }
+  function clearFilters() {
+    ['#q-word', '#q-shrine', '#q-fortune', '#q-month'].forEach(function (s) { $(s).value = ''; });
+    renderList();
+  }
+
   function filtered() {
+    var ws = words();
     var s = $('#q-shrine').value, f = $('#q-fortune').value,
       m = $('#q-month').value, sort = $('#q-sort').value;
     var rows = state.records.filter(function (r) {
       if (s && r.shrine !== s) return false;
       if (f && r.fortune !== f) return false;
       if (m && String(r.date || '').slice(0, 7) !== m) return false;
-      return true;
+      if (!ws.length) return true;
+      var all = plain(fieldsOf(r).map(function (f) { return f[1]; }).join('\n'));
+      return ws.every(function (w) { return all.indexOf(w) >= 0; });
     });
     rows.sort(function (a, b) {
       var d = String(a.date || '').localeCompare(String(b.date || ''));
@@ -547,6 +620,8 @@
     $('#list-count').textContent = state.records.length
       ? rows.length + '件' + (rows.length !== state.records.length ? '（全' + state.records.length + '件中）' : '')
       : '';
+    $('#q-clear').hidden = !($('#q-word').value || $('#q-shrine').value || $('#q-fortune').value || $('#q-month').value);
+    var ws = words();
     var box = $('#list');
     releaseUrls('list');
     if (!rows.length) {
@@ -559,7 +634,7 @@
     var at = 0;
     function more() {
       var frag = document.createDocumentFragment();
-      rows.slice(at, at + PAGE).forEach(function (r) { frag.appendChild(rowOf(r)); });
+      rows.slice(at, at + PAGE).forEach(function (r) { frag.appendChild(rowOf(r, ws)); });
       at += PAGE;
       box.appendChild(frag);
       if (at >= rows.length) return;
@@ -573,7 +648,8 @@
     more();
   }
 
-  function rowOf(r) {
+  function rowOf(r, ws) {
+      var tx = hitText(r, ws);
       var b = document.createElement('button');
       b.className = 'mk';
       b.type = 'button';
@@ -586,7 +662,7 @@
           '<span class="mk-d">' + esc(fmtDate(r.date)) + '</span>' +
           '<span class="mk-s">' + esc(r.shrine || '（神社名なし）') + '</span>' +
           (r.fortune ? '<span class="badge ' + badgeCls(r.fortune) + '">' + esc(r.fortune) + '</span>' : '') +
-          (r.summary ? '<span class="mk-x">' + esc(String(r.summary).replace(/\n/g, ' ')) + '</span>' : '') +
+          (tx ? '<span class="mk-x">' + esc(String(tx).replace(/\n/g, ' ')) + '</span>' : '') +
         '</span>';
       b.addEventListener('click', function () { openDetail(r.id); });
       return b;
@@ -631,6 +707,7 @@
       $('#dt-del').addEventListener('click', function () {
         if (!confirm('この記録を消します。よろしいですか？')) return;
         DB.remove(r.id).then(function () {
+          if (Number($('#f-id').value) === r.id) resetForm();   // 消した記録の書き直しは続けない
           closeSheet(); toast('記録を消しました'); return reload();
         }).catch(function () { toast('削除できませんでした', true); });
       });
@@ -706,9 +783,9 @@
       if (!vw.pts[e.pointerId]) return;
       delete vw.pts[e.pointerId];
       if (e.type === 'pointercancel' || vw.moved || viewerPts().length) return;
-      var now = Date.now();
+      var now = e.timeStamp;               // 押した時刻。端末が忙しく処理が遅れても判定がずれない
       if (now - vw.tap < 320) {
-        vw.tap = 0;
+        vw.tap = -1e4;
         vw.img.classList.add('ease');
         viewerZoom(e.clientX, e.clientY, vw.s > 1.05 ? 1 : 2.5);
       } else vw.tap = now;
@@ -725,7 +802,7 @@
   function openViewer(src) {
     if (!vw.el) buildViewer();
     vw.back = document.activeElement;
-    vw.s = 1; vw.x = 0; vw.y = 0; vw.pts = {}; vw.tap = 0;
+    vw.s = 1; vw.x = 0; vw.y = 0; vw.pts = {}; vw.tap = -1e4;
     vw.img.style.transform = '';
     vw.img.src = src;
     vw.el.hidden = false;
@@ -845,9 +922,9 @@
     var kw = keywords(rows, 6);
     if (kw.length) {
       html += '<div class="gd"><h3 class="gd-h">くり返し現れる言葉</h3>' +
-        '<p class="gd-b" style="margin-bottom:10px">おみくじが繰り返し告げている言葉です。いまのあなたの主題と読めます。</p>' +
+        '<p class="gd-b" style="margin-bottom:10px">おみくじが繰り返し告げている言葉です。いまのあなたの主題と読めます。押すと、その言葉のある記録が並びます。</p>' +
         '<div class="chips">' + kw.map(function (k) {
-          return '<span class="chip">' + esc(k.word) + '<b>' + k.n + '</b></span>';
+          return '<button type="button" class="chip" data-w="' + esc(k.word) + '">' + esc(k.word) + '<b>' + k.n + '</b></button>';
         }).join('') + '</div></div>';
     }
 
@@ -1335,6 +1412,7 @@
     if (!confirm('すべての記録と写真を消します。よろしいですか？')) return;
     if (!confirm('元に戻せません。本当に消してよろしいですか？')) return;
     DB.clear().then(function () {
+      resetForm();
       toast('すべて消しました');
       return reload();
     }).catch(function () { toast('削除できませんでした', true); });
@@ -1409,7 +1487,7 @@
     initTheme();
     buildSections();
     $('#f-date').value = state.day = today();
-    document.addEventListener('visibilitychange', function () { if (!document.hidden) newDay(); });
+    document.addEventListener('visibilitychange', function () { if (document.hidden) keepDraft(); else newDay(); });
 
     $('#pick-camera').addEventListener('change', onPick);
     $('#pick-album').addEventListener('change', onPick);
@@ -1417,7 +1495,10 @@
     $('#rot-l').addEventListener('click', function () { rotatePhoto(-90); });
     $('#rot-r').addEventListener('click', function () { rotatePhoto(90); });
     $('#form').addEventListener('submit', submitForm);
+    $('#form').addEventListener('input', touched);
+    window.addEventListener('pagehide', keepDraft);
     $('#btn-reset').addEventListener('click', function () {
+      if (draft.on && !confirm('入力した内容と写真を消します。よろしいですか？')) return;
       resetForm(); toast('入力を消しました');
     });
     $('#f-fortune').addEventListener('change', function () {
@@ -1427,11 +1508,23 @@
       b.addEventListener('click', function () {
         $$('#f-keep .seg-b').forEach(function (x) { x.classList.remove('is-on'); });
         b.classList.add('is-on');
+        touched();
       });
     });
 
     ['#q-shrine', '#q-fortune', '#q-month', '#q-sort'].forEach(function (s) {
       $(s).addEventListener('change', renderList);
+    });
+
+    var typing = null;
+    $('#q-word').addEventListener('input', function () { clearTimeout(typing); typing = setTimeout(renderList, 120); });
+    $('#q-clear').addEventListener('click', clearFilters);
+    $('#guide').addEventListener('click', function (e) {
+      var c = e.target.closest('.chip');
+      if (!c) return;
+      clearFilters();
+      $('#q-word').value = c.dataset.w;
+      show('list');
     });
 
     $('#nav').addEventListener('click', function (e) {
@@ -1494,7 +1587,7 @@
     });
     window.addEventListener('online', function () { syncOcrButton(); });
 
-    reload().then(function () {
+    reload().then(restoreDraft).then(function () {
       if (!localStorage.getItem('gsc.tour')) showTour(0);
       setTimeout(backfillThumbs, 1200);
     }).catch(function (err) {

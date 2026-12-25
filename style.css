@@ -202,7 +202,8 @@ main{max-width:var(--w);margin:0 auto;padding:18px 14px 24px}
 .card{border-radius:var(--r);padding:18px;margin-bottom:16px}
 .ttl{font-size:14px;margin:0 0 12px;letter-spacing:.12em;font-weight:600;color:var(--shu-t)}
 .note{font-size:12px;color:var(--mut);line-height:1.8;margin:10px 0 0}
-.count{font-size:12px;color:var(--mut);margin:0 6px 10px;letter-spacing:.06em}
+.count{font-size:12px;color:var(--mut);margin:0;letter-spacing:.06em}
+.count-row{display:flex;align-items:center;justify-content:space-between;min-height:var(--tap);margin:-10px 6px 2px}
 
 /* ── ボタン ── */
 .btn{
@@ -294,6 +295,7 @@ main{max-width:var(--w);margin:0 auto;padding:18px 14px 24px}
   transition:border-color .2s,box-shadow .2s,background-color .2s;
 }
 [data-theme="dark"] .fld input,[data-theme="dark"] .fld select,[data-theme="dark"] .fld textarea{box-shadow:inset 0 1px 2px rgba(0,0,0,.3)}
+.fld input[type="search"]{-webkit-appearance:none;appearance:none}
 .fld select{
   -webkit-appearance:none;appearance:none;padding-right:36px;
   background-image:linear-gradient(45deg,transparent 50%,var(--mut) 50%),linear-gradient(135deg,var(--mut) 50%,transparent 50%);
@@ -432,10 +434,12 @@ main{max-width:var(--w);margin:0 auto;padding:18px 14px 24px}
 }
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
 .chip{
+  font-family:var(--mincho);cursor:pointer;min-height:36px;transition:transform .15s;
   font-size:12.5px;padding:5px 14px;border-radius:999px;
   border:1px solid var(--glass-brd);color:var(--sumi);background:var(--glass-2);
   box-shadow:inset 0 1px 0 rgba(255,255,255,.5);
 }
+.chip:active{transform:scale(.95)}
 [data-theme="dark"] .chip{box-shadow:none}
 .chip b{color:var(--shu-t);font-weight:600;margin-left:6px;font-size:11px}
 
@@ -521,8 +525,9 @@ main{max-width:var(--w);margin:0 auto;padding:18px 14px 24px}
 .steps .btn{margin-top:8px}
 #movebar .shot-btns{margin-top:14px}
 .move-ta{margin:10px 0 0}
-.tour-move{
-  margin:14px 0 0;padding:8px 0;min-height:var(--tap);border:none;background:none;cursor:pointer;
+.tour-move{margin:14px 0 0}
+.tour-move,.link{
+  padding:8px 0;min-height:var(--tap);border:none;background:none;cursor:pointer;
   font-family:var(--mincho);font-size:13.5px;color:var(--shu-t);text-decoration:underline;text-underline-offset:4px;
 }
 .dt-row{display:flex;gap:12px;padding:10px 4px;border-bottom:1px solid var(--line);font-size:14px}

@@ -234,11 +234,12 @@ async function runAll() {
     await page.click('.mk'); await page.click('#dt-zoom');
     const scale = () => page.evaluate(() => new DOMMatrix(getComputedStyle(document.querySelector('#viewer img')).transform).a);
     await page.waitForFunction(() => document.querySelector('#viewer img').naturalWidth > 0);
-    await page.mouse.dblclick(180, 400);
-    await page.waitForTimeout(400);
-    assert.ok(Math.abs(await scale() - 2.5) < 0.01, '二度押しの倍率 ' + await scale());
-    await page.mouse.dblclick(180, 400); await page.waitForTimeout(400);
-    assert.ok(Math.abs(await scale() - 1) < 0.01);
+    const reach = async (v) => {                 // 拡大の動きが終わるのを待つ
+      for (let i = 0; i < 40 && Math.abs(await scale() - v) >= 0.01; i++) await page.waitForTimeout(50);
+      assert.ok(Math.abs(await scale() - v) < 0.01, '二度押しの倍率 ' + await scale());
+    };
+    await page.mouse.dblclick(180, 400); await reach(2.5);
+    await page.mouse.dblclick(180, 400); await reach(1);
     await page.evaluate(() => {
       const el = document.querySelector('#viewer');
       const f = (type, id, x, y) => el.dispatchEvent(new PointerEvent(type, { pointerId: id, clientX: x, clientY: y, bubbles: true }));
@@ -600,6 +601,78 @@ async function runAll() {
     block = false;
     assert.strictEqual(await go(), 'activated');
     await ctx.close(); own.closeAllConnections(); own.close();
+  });
+
+  t('書きかけは写真ごと残り、開き直すと続きから書ける。納めるか消すと残らない', async () => {
+    const { ctx, page, errs } = await fresh();
+    const boot = async () => { await page.waitForTimeout(350); await page.reload(); await page.waitForFunction(() => document.querySelector('#s-work')); await page.waitForTimeout(300); };
+    await pick(page, await png(page, '#c33'));
+    await page.fill('#f-shrine', '伊勢神宮'); await page.fill('#f-memo', '朝の参拝');
+    await page.click('#f-keep .seg-b:nth-child(2)');
+    await boot();
+    assert.strictEqual(await page.inputValue('#f-shrine'), '伊勢神宮');
+    assert.strictEqual(await page.inputValue('#f-memo'), '朝の参拝');
+    assert.ok(await page.locator('#f-keep .seg-b:nth-child(2).is-on').count());
+    assert.strictEqual(await page.locator('#preview img').count(), 1);
+    assert.strictEqual(await page.evaluate(() => DB.all().then(r => r.length)), 0);
+    await page.fill('#f-memo', '昼の参拝'); await boot();     // 写真を置き直さない保存でも、写真は残る
+    assert.strictEqual(await page.locator('#preview img').count(), 1);
+    await page.click('#form button[type="submit"]');
+    await until(page, () => DB.all().then(r => r.length === 1 && !!r[0].photo && r[0].memo === '昼の参拝'));
+    await boot();
+    assert.strictEqual(await page.inputValue('#f-shrine'), '');
+    // 書き直しの途中：同じ記録の続きになり、2件に増えない
+    await page.click('.tb[data-tab="list"]'); await page.click('.mk'); await page.click('#dt-edit');
+    await page.fill('#f-memo', '夜の参拝'); await boot();
+    assert.strictEqual(await page.textContent('#form button[type="submit"]'), '書き改める');
+    await page.click('#form button[type="submit"]');
+    await until(page, () => DB.all().then(r => r.length === 1 && !!r[0].photo && r[0].memo === '夜の参拝'));
+    await page.click('.tb[data-tab="record"]'); await page.fill('#f-shrine', '消す分'); await page.click('#btn-reset'); await boot();
+    assert.strictEqual(await page.inputValue('#f-shrine'), '');
+    assert.deepStrictEqual(errs, []);
+    await ctx.close();
+  });
+
+  t('書きかけがある時は、確かめてから別の記録の書き直しに移る', async () => {
+    const { ctx, page, errs } = await fresh();
+    await page.evaluate(() => DB.save({ date: '2026-01-02', shrine: '別の記録' })); await page.reload();
+    page.removeAllListeners('dialog'); page.on('dialog', d => d.dismiss());
+    await page.fill('#f-shrine', '書きかけ');
+    await page.click('.tb[data-tab="list"]'); await page.click('.mk'); await page.click('#dt-edit');
+    await page.waitForTimeout(100);
+    assert.strictEqual(await page.inputValue('#f-shrine'), '書きかけ');
+    assert.strictEqual(await page.inputValue('#f-id'), '');
+    assert.deepStrictEqual(errs, []);
+    await ctx.close();
+  });
+
+  t('言葉で探す：項目やメモの中も、表記ゆれをまたいで見つかる。指針の言葉からも探せる', async () => {
+    const { ctx, page, errs } = await fresh();
+    await page.evaluate(async () => {
+      await DB.save({ date: '2026-01-01', shrine: '伊勢神宮', summary: '春の光', sections: { travel: '北の方角よし' } });
+      await DB.save({ date: '2026-01-02', shrine: '明治神宮', summary: '秋の月', memo: 'ラーメンを食べた <b>' });
+      await DB.save({ date: '2026-01-03', shrine: '出雲大社', no: '第１２番', summary: '冬の雪' });
+    });
+    await page.reload(); await page.waitForFunction(() => document.querySelector('#s-work'));
+    await page.click('.tb[data-tab="list"]');
+    const find = async (w) => { await page.fill('#q-word', w); await page.waitForTimeout(250); return page.locator('.mk-s').allTextContents(); };
+    assert.deepStrictEqual(await find('方角'), ['伊勢神宮']);
+    assert.match(await page.textContent('.mk-x'), /旅行：北の方角よし/);
+    assert.deepStrictEqual(await find('らーめん'), ['明治神宮']);
+    assert.match(await page.textContent('.mk-x'), /メモ：ラーメンを食べた <b>/);
+    assert.deepStrictEqual(await find('12番'), ['出雲大社']);
+    assert.deepStrictEqual(await find('神宮　春'), ['伊勢神宮']);
+    assert.deepStrictEqual(await find('無い言葉'), []);
+    await page.click('#q-clear');
+    assert.strictEqual(await page.locator('.mk').count(), 3);
+    assert.strictEqual(await page.isVisible('#q-clear'), false);
+    await page.click('.tb[data-tab="guide"]'); await page.click('.chip:has-text("方角")');
+    assert.deepStrictEqual(await page.locator('.mk-s').allTextContents(), ['伊勢神宮']);
+    // 絞り込んだまま新しく納めても、その一枚が見える
+    await page.click('.tb[data-tab="record"]'); await page.fill('#f-shrine', '新しい一枚'); await page.click('#form button[type="submit"]');
+    await page.waitForSelector('.mk-s:has-text("新しい一枚")');
+    assert.deepStrictEqual(errs, []);
+    await ctx.close();
   });
 
   await runAll();
