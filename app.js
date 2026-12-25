@@ -1063,12 +1063,9 @@
     });
   }
 
-  function exportAll() {
-    var b = $('#btn-export');
-    b.disabled = true;
-    DB.all().then(function (rows) {
-      if (!rows.length) { toast('書き出す記録がありません', true); return null; }
-      // 1件ずつ部品にしてつなぐ（全部を一つの長い文字列にすると、写真が多い時に端末の記憶が足りなくなる）
+  /** 全記録を1つのファイルにする。写真が多くても長い文字列を作らないよう、1件1行の部品にしてつなぐ */
+  function buildBackup() {
+    return DB.all().then(function (rows) {
       var parts = [JSON.stringify({
         app: '御神籤帖', version: 1, exportedAt: new Date().toISOString(), count: rows.length
       }).slice(0, -1) + ',"records":[\n'];
@@ -1083,17 +1080,57 @@
         });
       }, Promise.resolve()).then(function () {
         parts.push('\n]}');
-        var a = document.createElement('a');
-        a.href = URL.createObjectURL(new Blob(parts, { type: 'application/json' }));
-        a.download = 'goshinsencho-' + today() + '.json';
-        document.body.appendChild(a); a.click();
-        setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 60000);
-        try { localStorage.setItem('gsc.lastExport', today()); } catch (e) {}
-        renderStorage();
-        toast(rows.length + '件を書き出しました');
+        return { n: rows.length, file: new File(parts, 'goshinsencho-' + today() + '.json', { type: 'application/json' }) };
       });
-    }).catch(function (err) { toast(err.message || '書き出せませんでした', true); })
-      .then(function () { b.disabled = false; });
+    });
+  }
+
+  function canShareFile(f) {
+    try { return matchMedia('(pointer: coarse)').matches && !!navigator.canShare && navigator.canShare({ files: [f] }); }
+    catch (e) { return false; }
+  }
+
+  var ready = null;       // 作り終えて、保存の一押しを待っているファイル
+  function exportDone(n) {
+    ready = null;
+    try { localStorage.setItem('gsc.lastExport', today()); } catch (e) {}
+    renderStorage(); exportLabels();
+    toast(n + '件を書き出しました');
+  }
+  function exportLabels() {
+    ['#btn-export', '#btn-move-file'].forEach(function (id) {
+      var b = $(id);
+      if (!b.dataset.label) b.dataset.label = b.textContent;
+      b.textContent = ready ? '準備できました。もう一度押して保存' : b.dataset.label;
+    });
+  }
+  function deliver(x) {
+    if (!canShareFile(x.file)) {
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(x.file);
+      a.download = x.file.name;
+      document.body.appendChild(a); a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 60000);
+      exportDone(x.n);
+      return Promise.resolve();
+    }
+    return navigator.share({ files: [x.file] }).then(function () { exportDone(x.n); }, function (e) {
+      if (e && e.name === 'AbortError') { ready = null; exportLabels(); toast('保存を取りやめました', true); return; }
+      // 作るのに時間がかかると、iPhoneは共有画面を開くのにもう一押しを求める
+      ready = x; exportLabels();
+      toast('ファイルの準備ができました。もう一度押して保存してください');
+    });
+  }
+  function exportAll() {
+    if (ready) { deliver(ready); return; }
+    var bs = [$('#btn-export'), $('#btn-move-file')];
+    exportLabels();
+    bs.forEach(function (b) { b.disabled = true; });
+    buildBackup().then(function (x) {
+      if (!x.n) { toast('書き出す記録がありません', true); return null; }
+      return deliver(x);
+    }).catch(function (err) { toast((err && err.message) || '書き出せませんでした', true); })
+      .then(function () { bs.forEach(function (b) { b.disabled = false; }); });
   }
 
   /* ───────── 保存場所の見張り ───────── */
@@ -1126,46 +1163,151 @@
     }).join('\u0001');
   }
 
+  /** 控えの記録を1件ずつ fn に渡す。1件1行の控えは少しずつ読み、端末の記憶を使いすぎない */
+  function eachRecord(file, fn) {
+    return file.slice(0, 1024).text().then(function (head) {
+      if (!/^\{[^\n]*"records":\[\n/.test(head)) return whole();
+      return stream();
+    });
+    function whole() {                       // 以前の形の控え
+      return file.text().then(function (txt) {
+        var data;
+        try { data = JSON.parse(txt); }
+        catch (e) { throw new Error('ファイルを読めませんでした。御神籤帖で書き出したJSONを選んでください'); }
+        if (!data || !Array.isArray(data.records)) throw new Error('この形式のファイルは読み込めません');
+        return data.records.reduce(function (c, r) { return c.then(function () { return fn(r); }); }, Promise.resolve());
+      });
+    }
+    function stream() {
+      var STEP = 4 * 1024 * 1024, dec = new TextDecoder(), at = 0, rest = '', first = true, closed = false;
+      function line(t) {
+        if (first) { first = false; return null; }
+        if (t === ']}') { closed = true; return null; }
+        if (!t) return null;
+        var r;
+        try { r = JSON.parse(t.replace(/,$/, '')); }
+        catch (e) { throw new Error('ファイルが途中で壊れています。書き出しからやり直してください'); }
+        return fn(r);
+      }
+      function next() {
+        if (at >= file.size) {
+          return Promise.resolve(line(rest)).then(function () {
+            if (!closed) throw new Error('ファイルが途中で切れています。書き出しからやり直してください');
+          });
+        }
+        return file.slice(at, at + STEP).arrayBuffer().then(function (buf) {
+          at += STEP;
+          var ls = (rest + dec.decode(buf, { stream: at < file.size })).split('\n');
+          rest = ls.pop();
+          return ls.reduce(function (c, t) { return c.then(function () { return line(t); }); }, Promise.resolve());
+        }).then(next);
+      }
+      return next();
+    }
+  }
+
+  function dataUrlToBlob(d) {
+    return d ? fetch(d).then(function (res) { return res.blob(); }).catch(function () { return null; }) : Promise.resolve(null);
+  }
+
   function importAll(file) {
-    if (!file) return;
-    var added = 0, skipped = 0;
-    file.text().then(function (txt) {
-      var data;
-      try { data = JSON.parse(txt); }
-      catch (e) { throw new Error('ファイルを読めませんでした。御神籤帖で書き出したJSONを選んでください'); }
-      var list = data && data.records;
-      if (!Array.isArray(list)) throw new Error('この形式のファイルは読み込めません');
-      var have = {};
-      state.records.forEach(function (r) { have[recKey(r)] = 1; });
-      return list.reduce(function (chain, r) {
-        return chain.then(function () {
-          if (!r || typeof r !== 'object') { skipped++; return; }
-          var k = recKey(r);
-          if (have[k]) { skipped++; return; }
-          have[k] = 1;
-          added++;
-          var o = Object.assign({}, r);
-          delete o.id; delete o.photo; delete o.thumb;
-          var p = Promise.resolve(null);
-          if (o.photoData) {
-            p = fetch(o.photoData).then(function (res) { return res.blob(); }).catch(function () { return null; });
-          }
-          delete o.photoData;
-          return p.then(function (blob) {
+    if (!file) return Promise.resolve();
+    var added = 0, skipped = 0, filled = 0, have = {};
+    toast('読み込んでいます…');
+    return DB.all().then(function (rows) {
+      // 帖にある分だけを「同じ記録」とみなす（控えの中に同じ内容が2件あれば、2件とも戻す）
+      rows.forEach(function (r) { (have[recKey(r)] = have[recKey(r)] || []).push({ id: r.id, photo: !!r.photo }); });
+      return eachRecord(file, function (r) {
+        if (!r || typeof r !== 'object') { skipped++; return null; }
+        var same = (have[recKey(r)] || []).shift();
+        if (same && (same.photo || !r.photoData)) { skipped++; return null; }
+        return dataUrlToBlob(r.photoData).then(function (blob) {
+          return makeThumb(blob).then(function (t) {
+            if (same) {                       // 記録はあるが写真が無い：写真だけ補う
+              if (!blob) { skipped++; return null; }
+              return DB.patch(same.id, function (cur) { cur.photo = blob; cur.thumb = t; return cur; })
+                .then(function () { filled++; });
+            }
+            var o = Object.assign({}, r);
+            delete o.id; delete o.photo; delete o.thumb; delete o.photoData;
             if (blob) o.photo = blob;
-            return makeThumb(blob);
-          }).then(function (t) {
             if (t) o.thumb = t;
-            return DB.save(o);
+            return DB.save(o).then(function () { added++; });
           });
         });
-      }, Promise.resolve());
+      });
     }).then(function () {
-      toast(added + '件を読み込みました' + (skipped ? '（同じ記録' + skipped + '件は省きました）' : ''));
-      return reload();
-    }).catch(function (err) {
-      toast(err.message || '読み込めませんでした', true);
-    });
+      keepStorage();
+      toast(added + '件を読み込みました' + (filled ? '（写真' + filled + '枚を補いました）' : '') +
+        (skipped ? '（同じ記録' + skipped + '件は省きました）' : ''));
+    }, function (err) {
+      toast((added ? added + '件まで読み込みましたが、' : '') + ((err && err.message) || '読み込めませんでした'), true);
+    }).then(reload);
+  }
+
+  /* ───────── 引き継ぎ（ホーム画面への入れ直し） ─────────
+     APIキーと設定は引き継ぎコード（move.js）、記録と写真は控えのファイルで運ぶ。
+     コードには件数も入れ、新しいアプリで全部そろったかを確かめてから、古いアプリを消してもらう。 */
+
+  var MOVE_IN = 'gsc.moveIn';
+  var Move = window.createMove ? window.createMove({
+    appName: '御神籤帖', codePrefix: 'GOSHINSEN-MOVE1:', keyPrefixes: ['gsc.'],
+    notify: function (m) { toast(m, /ません/.test(m)); }
+  }) : null;
+
+  function countPhotos() { return state.records.filter(function (r) { return r.photo; }).length; }
+
+  function moveCopy() {
+    if (!Move) return;
+    var old = localStorage.getItem(MOVE_IN);
+    localStorage.setItem(MOVE_IN, JSON.stringify({ n: state.records.length, p: countPhotos(), key: OCR.hasKey() }));
+    try { Move.copy(); }                     // コードはこの場で作られるので、件数の印はすぐ戻してよい
+    finally { if (old === null) localStorage.removeItem(MOVE_IN); else localStorage.setItem(MOVE_IN, old); }
+  }
+
+  /** iPhoneのSafariで開いているか（ホーム画面のアプリとは保存場所が別） */
+  function inSafariTab() { return /iPhone|iPad|iPod/.test(navigator.userAgent) && navigator.standalone === false; }
+
+  function renderMove() {
+    var el = $('#movebar');
+    if (!el) return;
+    var want = null, off = false;
+    try { want = JSON.parse(localStorage.getItem(MOVE_IN) || 'null'); off = !!sessionStorage.getItem('gsc.moveOff'); } catch (e) {}
+    var n = state.records.length, p = countPhotos();
+    var fresh = !n && !OCR.hasKey();
+    var head = function (t) { return '<h3 class="ttl">' + t + '</h3>'; };
+    var fileBtn = '<label class="btn btn-fill"><input type="file" data-move="file" accept="application/json,.json" hidden>控えのファイルを選ぶ</label>';
+    var html = '';
+    if (want) {
+      var ok = n >= want.n && p >= want.p && (!want.key || OCR.hasKey());
+      var num = '記録 ' + n + '／' + want.n + '件、写真 ' + p + '／' + want.p + '枚、APIキー ' +
+        (OCR.hasKey() ? 'あり' : (want.key ? '未着' : 'なし（前のアプリにも未登録）'));
+      html = ok
+        ? head('引き継ぎが終わりました') + '<p class="note">' + num + '。すべてそろいました。みくじ帖で中身を見てから、古いアプリを消してください。</p>' +
+          '<div class="shot-btns"><button type="button" class="btn btn-fill" data-move="done">確かめました</button></div>'
+        : head('引き継ぎの続き：記録と写真') + '<p class="note">いま ' + num + '。<b>古いアプリはまだ消さないでください。</b>前のアプリで保存した控えのファイルを選んでください。</p>' +
+          '<div class="shot-btns">' + fileBtn + '</div>';
+    } else if (fresh && !off) {
+      html = inSafariTab()
+        ? head('ホーム画面に追加してお使いください') + '<p class="note">Safariとホーム画面のアプリは、記録の保存場所が別です。共有ボタン →「ホーム画面に追加」で作った新しいアプリを開き、そちらで引き継いでください。</p>' +
+          '<div class="shot-btns"><button type="button" class="btn btn-line" data-move="close">閉じる</button></div>'
+        : head('前のアプリから引き継ぎますか？') + '<p class="note">前の御神籤帖の「設定 → アプリの入れ直し」で控えを保存し、引き継ぎコードをコピーしてから押してください。</p>' +
+          '<div class="shot-btns"><button type="button" class="btn btn-fill" data-move="paste">貼り付けて引き継ぐ</button>' +
+          '<button type="button" class="btn btn-line" data-move="close">はじめて使う</button></div>' +
+          '<div class="fld move-ta"><textarea id="move-ta" rows="3" placeholder="自動で読めない時は、ここに長押しで貼り付けてから、もう一度押してください" style="display:none"></textarea></div>';
+    }
+    // 貼り付け欄に入力中の内容を、同じ画面の描き直しで消さない
+    if (el.dataset.html === html) return;
+    el.dataset.html = html;
+    el.innerHTML = html ? '<div class="card">' + html + '</div>' : '';
+  }
+
+  function onMoveClick(e) {
+    var b = e.target.closest('[data-move]');
+    var k = b && b.dataset.move;
+    if (k === 'paste' && Move) Move.paste('move-ta');
+    if (k === 'close') { try { sessionStorage.setItem('gsc.moveOff', '1'); } catch (x) {} renderMove(); }
+    if (k === 'done') { localStorage.removeItem(MOVE_IN); renderMove(); show('list'); }
   }
 
   function clearAll() {
@@ -1180,8 +1322,8 @@
   /* ───────── 初回の案内 ───────── */
 
   var TOUR = [
-    { n: '其の一', t: 'おみくじを写す', x: 'おみくじを撮るか、アルバムから選びます。写真は端末の中だけに保存され、外へは出ません。' },
-    { n: '其の二', t: '文字を読み取る', x: '「写真から文字を読み取る」を押すと、運勢や項目を下書きします。読み違いがあるので、目で確かめて直してください。' },
+    { n: '其の一', t: 'おみくじを写す', x: 'おみくじを撮るか、アルバムから選びます。記録と写真はこの端末に保存されます。写真を外へ送るのは、次の「読み取る」を押した時だけです。' },
+    { n: '其の二', t: '文字を読み取る', x: '「写真から文字を読み取る」を押すと、写真をGoogleのGeminiへ送り、運勢や項目を下書きします。読み違いがあるので、目で確かめて直してください。' },
     { n: '其の三', t: '指針を受け取る', x: '記録が重なると、「指針」に運勢の流れとくり返し現れる言葉、そして今日の一歩が現れます。' }
   ];
   var tourAt = 0;
@@ -1192,7 +1334,9 @@
     $('#tour-body').innerHTML =
       '<div class="tour-n">' + esc(s.n) + '</div>' +
       '<h3 class="tour-t">' + esc(s.t) + '</h3>' +
-      '<p class="tour-x">' + esc(s.x) + '</p>';
+      '<p class="tour-x">' + esc(s.x) + '</p>' +
+      (i === 0 && !state.records.length ? '<button type="button" class="tour-move" id="tour-move">前のアプリから引き継ぐ</button>' : '');
+    if ($('#tour-move')) $('#tour-move').addEventListener('click', function () { endTour(); show('record'); });
     $('#tour-dots').innerHTML = TOUR.map(function (_, k) {
       return '<i class="' + (k === i ? 'is-on' : '') + '"></i>';
     }).join('');
@@ -1220,6 +1364,7 @@
     return DB.all().then(function (rows) {
       state.records = rows;
       renderStorage();
+      renderMove();
       fillFilters();
       if ($('#tab-list').classList.contains('is-on')) renderList();
       return fillShrineOptions();
@@ -1285,6 +1430,15 @@
     syncOcrButton();
     $('#btn-theme').addEventListener('click', toggleTheme);
     $('#btn-export').addEventListener('click', exportAll);
+    $('#btn-move-file').addEventListener('click', exportAll);
+    $('#btn-move-copy').addEventListener('click', moveCopy);
+    $('#movebar').addEventListener('click', onMoveClick);
+    $('#movebar').addEventListener('change', function (e) {
+      if (e.target.dataset.move !== 'file') return;
+      var f = e.target.files && e.target.files[0];
+      e.target.value = '';
+      importAll(f);
+    });
     $('#btn-import').addEventListener('change', function (e) {
       var f = e.target.files && e.target.files[0];
       e.target.value = '';

@@ -11,8 +11,9 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="御神籤帖">
-<link rel="apple-touch-icon" href="icons/icon-192.png">
-<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=2">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png?v=2">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=2">
 <script>
 /* 夜の帖で開く時に一瞬白く光らないよう、描く前に色を決める */
 (function () {
@@ -42,6 +43,8 @@
 </header>
 
 <main id="main">
+
+  <div id="movebar" aria-live="polite"></div>
 
   <!-- ── 1 記録する ── -->
   <section id="tab-record" class="tab is-on">
@@ -219,6 +222,21 @@
     </div>
 
     <div class="card">
+      <h3 class="ttl">アプリの入れ直し（引き継ぎ）</h3>
+      <p class="note" style="margin-top:0">アイコンを新しくする時などに使います。ホーム画面のアプリを消すと、<b>中の記録も消えます</b>。必ずこの順番で進めてください。</p>
+      <ol class="steps">
+        <li>記録と写真を、ファイルに保存する
+          <button type="button" id="btn-move-file" class="btn btn-line">控えを保存する</button></li>
+        <li>APIキーと設定を、コードでコピーする
+          <button type="button" id="btn-move-copy" class="btn btn-line">引き継ぎコードをコピー</button></li>
+        <li>Safariで開き、共有ボタン →「ホーム画面に追加」</li>
+        <li>新しいアプリで「貼り付けて引き継ぐ」→「控えのファイルを選ぶ」</li>
+        <li>「引き継ぎが終わりました」と出てから、古いアプリを消す</li>
+      </ol>
+      <p class="note">コードにはAPIキーが入ります。LINEなどには貼らないでください。引き継ぐとクリップボードは空になります。</p>
+    </div>
+
+    <div class="card">
       <h3 class="ttl">すべて消す</h3>
       <p class="note">記録と写真をすべて削除します。元に戻せません。</p>
       <button id="btn-clear" class="btn btn-danger">全部消す</button>
@@ -266,6 +284,7 @@
 
 <script src="db.js"></script>
 <script src="ocr.js"></script>
+<script src="move.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

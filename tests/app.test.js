@@ -5,9 +5,18 @@ const assert = require('assert');
 const start = require('./serve.js');
 
 const results = [];
-async function t(name, fn) {
-  try { await fn(); results.push(['OK', name]); }
-  catch (e) { results.push(['NG', name + '\n    ' + (e && e.message)]); }
+const queue = [];
+function t(name, fn) { queue.push([name, fn]); }
+// 互いに関係しないので4つずつ同時に確かめる
+async function runAll() {
+  let at = 0;
+  await Promise.all([1, 2, 3, 4].map(async () => {
+    while (at < queue.length) {
+      const i = at++, [name, fn] = queue[i];
+      try { await fn(); results[i] = ['OK', name]; }
+      catch (e) { results[i] = ['NG', name + '\n    ' + (e && e.message)]; }
+    }
+  }));
 }
 
 (async () => {
@@ -59,7 +68,7 @@ async function t(name, fn) {
     return Buffer.from(d.split(',')[1], 'base64');
   }
 
-  await t('書き直しで読み取ると、その記録の写真が送られる（前に選んだ写真ではない）', async () => {
+  t('書き直しで読み取ると、その記録の写真が送られる（前に選んだ写真ではない）', async () => {
     const { ctx, page, errs, sent } = await fresh();
     // 記録B（青い写真）を入れておく
     const blue = await png(page, '#0000ff');
@@ -91,7 +100,7 @@ async function t(name, fn) {
     await ctx.close();
   });
 
-  await t('同じ控えを2回読み込んでも記録が増えない', async () => {
+  t('同じ控えを2回読み込んでも記録が増えない', async () => {
     const { ctx, page, errs } = await fresh();
     const file = JSON.stringify({ app: '御神籤帖', version: 1, records: [
       { date: '2026-01-02', shrine: '伊勢神宮', fortune: '大吉', summary: 'よし' },
@@ -111,7 +120,7 @@ async function t(name, fn) {
     await ctx.close();
   });
 
-  await t('詳細はEscキーで閉じられ、絞り込みを変えても写真が表示される', async () => {
+  t('詳細はEscキーで閉じられ、絞り込みを変えても写真が表示される', async () => {
     const { ctx, page, errs } = await fresh();
     const red = await png(page, '#ff0000');
     await page.evaluate(async (b64) => {
@@ -133,7 +142,7 @@ async function t(name, fn) {
     await ctx.close();
   });
 
-  await t('年をまたぐ推移には年が付く／横スクロールが出ない', async () => {
+  t('年をまたぐ推移には年が付く／横スクロールが出ない', async () => {
     const { ctx, page, errs } = await fresh();
     await page.evaluate(async () => {
       await DB.save({ date: '2025-12-01', fortune: '吉' });
@@ -164,7 +173,7 @@ async function t(name, fn) {
     await page.waitForSelector('#preview.has');
   };
 
-  await t('写真は長辺2048pxで残り、小さな写真も付く。続けて押しても1件だけ納まる', async () => {
+  t('写真は長辺2048pxで残り、小さな写真も付く。続けて押しても1件だけ納まる', async () => {
     const { ctx, page, errs } = await fresh();
     await pick(page, await png(page, '#c33', 2250, 3000));
     await page.click('#rot-r');
@@ -178,7 +187,7 @@ async function t(name, fn) {
     await ctx.close();
   });
 
-  await t('以前の記録にも小さな写真が付き、ほかの中身は変わらない', async () => {
+  t('以前の記録にも小さな写真が付き、ほかの中身は変わらない', async () => {
     const { ctx, page, errs } = await fresh();
     const b64 = (await png(page, '#36c', 600, 800)).toString('base64');
     await page.evaluate(async (b) => {
@@ -194,7 +203,7 @@ async function t(name, fn) {
     await ctx.close();
   });
 
-  await t('書き出して全部消し、読み込むと写真ごと元に戻る', async () => {
+  t('書き出して全部消し、読み込むと写真ごと元に戻る', async () => {
     const { ctx, page, errs } = await fresh();
     await pick(page, await png(page, '#c33', 600, 800));
     await page.fill('#f-shrine', '控え神社');
@@ -217,7 +226,7 @@ async function t(name, fn) {
     await ctx.close();
   });
 
-  await t('写真を大きく見る：二度押しと二本指で拡大し、Escで写真だけ閉じる', async () => {
+  t('写真を大きく見る：二度押しと二本指で拡大し、Escで写真だけ閉じる', async () => {
     const { ctx, page, errs } = await fresh();
     await pick(page, await png(page, '#c33', 600, 800));
     await page.fill('#f-shrine', '拡大神社');
@@ -244,7 +253,7 @@ async function t(name, fn) {
     await ctx.close();
   });
 
-  await t('Googleが混雑中なら別のモデルで読み取り、代役は覚えない', async () => {
+  t('Googleが混雑中なら別のモデルで読み取り、代役は覚えない', async () => {
     const { ctx, page, errs, api } = await fresh();
     const used = [];
     api.reply = async (route) => {
@@ -262,7 +271,7 @@ async function t(name, fn) {
     await ctx.close();
   });
 
-  await t('読み取り中に入力を消したら、遅れて届いた結果を書き込まない', async () => {
+  t('読み取り中に入力を消したら、遅れて届いた結果を書き込まない', async () => {
     const { ctx, page, errs, api } = await fresh();
     let go; const gate = new Promise(r => { go = r; });
     api.reply = async () => { await gate; return false; };
@@ -278,7 +287,7 @@ async function t(name, fn) {
     await ctx.close();
   });
 
-  await t('70件あっても、下まで送れば全部の行が出る', async () => {
+  t('70件あっても、下まで送れば全部の行が出る', async () => {
     const { ctx, page, errs } = await fresh();
     await page.evaluate(async () => { for (let i = 0; i < 70; i++) await DB.save({ date: '2026-01-01', shrine: 'S' + i, fortune: '吉' }); });
     await page.reload(); await page.waitForFunction(() => document.querySelector('#s-work'));
@@ -291,7 +300,123 @@ async function t(name, fn) {
     await ctx.close();
   });
 
-  await t('Service Worker：圏外でも、電波が弱くて返事が来なくても画面が開く', async () => {
+  // 入れ直しの確認用：保存場所が別々のアプリを1つ開く
+  async function app(init, opt) {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block', ...opt });
+    await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: url.slice(0, -1) });
+    const page = await ctx.newPage(); page.setDefaultTimeout(8000);
+    const errs = []; page.on('pageerror', e => errs.push(e.message));
+    if (init) await page.addInitScript(init);
+    await page.goto(url); await page.waitForFunction(() => document.querySelector('#s-work'));
+    return { ctx, page, errs };
+  }
+  const digest = (page) => page.evaluate(async () => {
+    const out = [];
+    for (const r of await DB.all()) {
+      const h = r.photo ? [...new Uint8Array(await crypto.subtle.digest('SHA-256', await r.photo.arrayBuffer()))].join() : '';
+      out.push([r.date, r.shrine, r.fortune, r.memo || '', JSON.stringify(r.sections || {}), h].join('|'));
+    }
+    return out.sort();
+  });
+
+  t('入れ直し：古いアプリの記録・写真・APIキー・設定が、空の新しいアプリへ全部移る', async () => {
+    const A = await app(() => {
+      if (sessionStorage.x) return; sessionStorage.x = 1;
+      localStorage.setItem('gsc.tour', '1'); localStorage.setItem('gsc.geminiKey', 'AIza-TEST'); localStorage.setItem('gsc.theme', 'dark');
+      localStorage.setItem('other_app', 'x');
+    });
+    await A.page.evaluate(async () => {
+      const rnd = (n) => { const a = new Uint8Array(n); for (let i = 0; i < n; i += 65536) crypto.getRandomValues(a.subarray(i, Math.min(n, i + 65536))); return new Blob([a], { type: 'image/jpeg' }); };
+      const same = { date: '2026-01-01', shrine: '明治神宮', fortune: '大吉', summary: '春の光' };
+      await DB.save({ ...same, photo: rnd(3500000), memo: '一枚目🎍' });
+      await DB.save({ ...same, photo: rnd(3300000), memo: '二枚目（中身が同じ）' });
+      await DB.save({ date: '2026-02-01', shrine: '飛騨一宮水無神社', fortune: '平', summary: '改行\nあり', sections: { work: '成就' } });
+    });
+    await A.page.reload(); await A.page.waitForFunction(() => document.querySelector('#s-work'));
+    await A.page.waitForTimeout(300);
+    assert.strictEqual(await A.page.textContent('#movebar'), '');
+    await A.page.click('.tb[data-tab="settings"]');
+    const [dl] = await Promise.all([A.page.waitForEvent('download'), A.page.click('#btn-move-file')]);
+    const file = require('fs').readFileSync(await dl.path());
+    assert.ok(!file.includes('AIza-TEST'), '控えのファイルにAPIキーが入っている');
+    await A.page.click('#btn-move-copy');
+    await A.page.waitForFunction(() => /コピーしました/.test(document.querySelector('#toast').textContent));
+    assert.strictEqual(await A.page.evaluate(() => localStorage.getItem('gsc.moveIn')), null);
+    const code = await A.page.evaluate(() => navigator.clipboard.readText());
+    const before = await digest(A.page);
+
+    const B = await app();
+    await B.page.evaluate(c => navigator.clipboard.writeText(c), code);
+    await B.page.click('#tour-move');                       // 初回案内からそのまま引き継ぎへ
+    await B.page.click('#movebar [data-move="paste"]');
+    await B.page.waitForFunction(() => /まだ消さないで/.test(document.querySelector('#movebar').textContent));
+    assert.strictEqual(await B.page.evaluate(() => navigator.clipboard.readText()), '');
+    assert.strictEqual(await B.page.isVisible('#tour'), false);
+    // 途中で切れたファイルでは「終わりました」と言わない
+    await B.page.setInputFiles('#movebar input[type=file]', { name: 'a.json', mimeType: 'application/json', buffer: file.subarray(0, file.length - 60) });
+    await B.page.waitForFunction(() => /壊れて|切れて/.test(document.querySelector('#toast').textContent));
+    assert.match(await B.page.textContent('#movebar'), /まだ消さないで/);
+    // 正しいファイルを選び直すと、足りない分だけ入って終わる
+    await B.page.setInputFiles('#movebar input[type=file]', { name: 'a.json', mimeType: 'application/json', buffer: file });
+    await B.page.waitForFunction(() => /引き継ぎが終わりました/.test(document.querySelector('#movebar').textContent));
+    assert.deepStrictEqual(await digest(B.page), before);
+    assert.deepStrictEqual(await B.page.evaluate(() => [localStorage.getItem('gsc.geminiKey'), localStorage.getItem('gsc.theme'), localStorage.getItem('other_app')]), ['AIza-TEST', 'dark', null]);
+    await B.page.click('#movebar [data-move="done"]');
+    await B.page.reload(); await B.page.waitForFunction(() => document.querySelector('#s-work')); await B.page.waitForTimeout(300);
+    assert.strictEqual(await B.page.textContent('#movebar'), '');
+    assert.deepStrictEqual([...A.errs, ...B.errs], []);
+    await A.ctx.close(); await B.ctx.close();
+  });
+
+  t('写真のない同じ記録があれば、控えの写真だけを補う', async () => {
+    const { ctx, page, errs } = await fresh();
+    await page.evaluate(() => DB.save({ date: '2026-01-02', shrine: '伊勢神宮', fortune: '大吉', summary: 'よし', memo: '手書き' }));
+    const photoData = 'data:image/png;base64,' + (await png(page, '#c33')).toString('base64');
+    await page.setInputFiles('#btn-import', { name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ records: [{ date: '2026-01-02', shrine: '伊勢神宮', fortune: '大吉', summary: 'よし', photoData }] })) });
+    await page.waitForFunction(() => /写真1枚を補いました/.test(document.querySelector('#toast').textContent));
+    const r = await page.evaluate(() => DB.all().then(r => [r.length, r[0].memo, !!r[0].photo, !!r[0].thumb]));
+    assert.deepStrictEqual(r, [1, '手書き', true, true]);
+    assert.deepStrictEqual(errs, []);
+    await ctx.close();
+  });
+
+  t('iPhone：Safariのタブでは貼り付けを出さず、共有画面が開けない時はもう一押しで保存できる', async () => {
+    const { ctx, page, errs } = await app(() => {
+      localStorage.setItem('gsc.tour', '1');
+      Object.defineProperty(navigator, 'standalone', { value: false, configurable: true });
+      window.shared = []; let n = 0;
+      navigator.canShare = () => true;
+      navigator.share = async (d) => { if (!n++) throw new DOMException('x', 'NotAllowedError'); window.shared.push(d.files[0].name); };
+    }, { ...require('playwright').devices['iPhone 13'] });
+    await page.waitForFunction(() => /ホーム画面に追加してお使い/.test(document.querySelector('#movebar').textContent));
+    assert.strictEqual(await page.locator('[data-move="paste"]').count(), 0);
+    await page.evaluate(() => DB.save({ date: '2026-01-02', shrine: 'S' }));
+    await page.click('.tb[data-tab="settings"]');
+    await page.click('#btn-move-file');
+    await page.waitForFunction(() => /もう一度押して保存/.test(document.querySelector('#btn-move-file').textContent));
+    assert.strictEqual(await page.evaluate(() => localStorage.getItem('gsc.lastExport')), null);
+    await page.click('#btn-move-file');
+    await page.waitForFunction(() => window.shared.length === 1);
+    await page.waitForFunction(() => document.querySelector('#btn-move-file').textContent === '控えを保存する');
+    assert.ok(await page.evaluate(() => !!localStorage.getItem('gsc.lastExport')));
+    assert.deepStrictEqual(errs, []);
+    await ctx.close();
+  });
+
+  t('アイコン：画面とmanifestが指す画像がすべてあり、大きさも合っている', async () => {
+    const { ctx, page } = await fresh();
+    const bad = await page.evaluate(async () => {
+      const m = await (await fetch('manifest.json')).json();
+      const list = m.icons.map(i => [i.src, i.sizes]).concat([...document.querySelectorAll('link[rel*=icon]')].map(l => [l.getAttribute('href'), l.getAttribute('sizes')]));
+      const ng = [];
+      for (const [src, size] of list) { const i = new Image(); i.src = src; try { await i.decode(); } catch (e) {} if (i.naturalWidth + 'x' + i.naturalHeight !== size) ng.push(src); }
+      return list.length === 6 ? ng : ['数が違う'];
+    });
+    assert.deepStrictEqual(bad, []);
+    await ctx.close();
+  });
+
+  t('Service Worker：圏外でも、電波が弱くて返事が来なくても画面が開く', async () => {
     const own = await start(0);
     const u = 'http://127.0.0.1:' + own.address().port + '/';
     const ctx = await browser.newContext(); const page = await ctx.newPage();
@@ -311,11 +436,12 @@ async function t(name, fn) {
     await ctx.close(); own.closeAllConnections(); own.close();
   });
 
-  await t('Service Workerは外部（Gemini API）への通信を控えない', async () => {
+  t('Service Workerは外部（Gemini API）への通信を控えない', async () => {
     const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'sw.js'), 'utf8');
     assert.ok(/url\.origin !== self\.location\.origin\) return/.test(src));
   });
 
+  await runAll();
   await browser.close(); srv.closeAllConnections(); srv.close();
   results.forEach(r => console.log(r[0] + '  ' + r[1]));
   const ng = results.filter(r => r[0] === 'NG').length;

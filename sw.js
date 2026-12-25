@@ -3,12 +3,12 @@
      APIキー入りのURLや古いモデル一覧を控えないため）
    ・画面（HTML）は通信優先：更新がすぐ届き、圏外や電波が弱い時（3秒）は控えを出す
    ・CSS/JS/画像は控えを即返し、裏で新しいものに入れ替える */
-var CACHE = 'goshinsencho-v5';
+var CACHE = 'goshinsencho-v6';
 var ASSETS = [
   './', './index.html', './style.css',
-  './app.js', './db.js', './ocr.js',
+  './app.js', './db.js', './ocr.js', './move.js',
   './manifest.json',
-  './icons/icon-192.png', './icons/icon-512.png'
+  './icons/favicon-32.png?v=2', './icons/icon-192.png?v=2'
 ];
 
 self.addEventListener('install', function (e) {
