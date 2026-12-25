@@ -436,7 +436,7 @@
     if (!el) return;
     if (OCR.hasKey()) {
       var k = OCR.getKey();
-      el.innerHTML = '<span style="color:var(--kin)">保存済み（…' +
+      el.innerHTML = '<span style="color:var(--kin-t)">保存済み（…' +
         esc(k.slice(-4)) + '）　読み取りが使えます</span>';
     } else {
       el.textContent = 'まだ入っていません。キーを入れると写真の読み取りが使えます。';
