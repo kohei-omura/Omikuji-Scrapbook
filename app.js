@@ -9,7 +9,7 @@
   var KYO = ['凶', '大凶'];
   var LABELS = window.OCR ? window.OCR.labels : [];
 
-  var state = { records: [], photo: null, orig: null, deg: 0, job: 0, saving: false, urls: { form: [], list: [], sheet: [] } };
+  var state = { records: [], photo: null, orig: null, deg: 0, job: 0, pending: null, saving: false, auto: {}, day: '', urls: { form: [], list: [], sheet: [] } };
 
   /* ───────── 共通 ───────── */
 
@@ -193,10 +193,26 @@
   /** もとの写真から、帖に残す写真を作って表示する（後から選んだものを優先） */
   function usePhoto() {
     var job = ++state.job;
-    return drawPhoto(state.orig, PHOTO, state.deg).then(function (b) {
+    var p = state.pending = drawPhoto(state.orig, PHOTO, state.deg).then(function (b) {
       if (job === state.job) setPhoto(b);
     }).catch(function (err) {
-      if (job === state.job) toast(err.message, true);
+      if (job !== state.job) return null;
+      state.orig = state.photo; state.deg = 0;   // 前の写真があれば、それに戻る
+      toast(err.message, true);
+      return err;
+    }).then(function (err) {
+      if (state.pending === p) state.pending = null;
+      return err;
+    });
+    return p;
+  }
+  /** 写真の準備が終わるのを待つ（待つ間に選び直されたら、それも待つ） */
+  function photoReady() {
+    var p = state.pending;
+    if (!p) return Promise.resolve();
+    return p.then(function (err) {
+      if (err) throw err;
+      return photoReady();
     });
   }
 
@@ -257,7 +273,7 @@
     $('#fld-custom').hidden = true;
     LABELS.forEach(function (L) { $('#s-' + L.key).value = ''; });
     $$('#f-keep .seg-b').forEach(function (b, i) { b.classList.toggle('is-on', i === 0); });
-    state.job++;
+    state.job++; state.auto = {};
     setPhoto(null);
     setEditing(false);
     $('#ocr-bar').hidden = true;
@@ -294,7 +310,7 @@
     $$('#f-keep .seg-b').forEach(function (b) {
       b.classList.toggle('is-on', b.dataset.v === (r.keep || '持ち帰った'));
     });
-    state.job++;
+    state.job++; state.auto = {};
     setPhoto(r.photo || null);
     state.orig = r.photo || null; state.deg = 0;
     $('#ocr-bar').hidden = true;
@@ -305,14 +321,16 @@
 
   function submitForm(e) {
     e.preventDefault();
-    var rec = readForm();
-    if (!rec.date) { toast('参拝日を入れてください', true); return; }
-    if (!rec.shrine && !rec.fortune && !rec.summary) {
-      toast('神社名か運勢か総評のどれかは入れてください', true); return;
-    }
     if (state.saving) return;               // 続けて押しても二重に納めない
     state.saving = true;
-    makeThumb(rec.photo).then(function (t) {
+    var rec;
+    photoReady().then(function () {
+      rec = readForm();
+      if (!rec.shrine && !rec.fortune && !rec.summary) {
+        throw new Error('神社名か運勢か総評のどれかは入れてください');
+      }
+      return makeThumb(rec.photo);
+    }).then(function (t) {
       rec.thumb = t;
       return DB.save(rec);
     }).then(function () {
@@ -331,6 +349,7 @@
   /* ───────── 読み取り ───────── */
 
   function runOcr() {
+    if (state.pending) { photoReady().then(runOcr, function () {}); return; }
     if (!state.photo) { toast('先に写真を選んでください', true); return; }
     if (!OCR.online()) {
       toast('電波のある場所で読み取れます', true);
@@ -355,32 +374,35 @@
       msg.textContent = label + '（' + pct + '％）';
     }).then(function (p) {
       if (job !== state.job) return;
-      var filled = [];
-      if (p.shrine && !$('#f-shrine').value) { $('#f-shrine').value = p.shrine; filled.push('神社名'); }
-      if (p.no && !$('#f-no').value) { $('#f-no').value = p.no; filled.push('番号'); }
-      if (p.fortune) {
-        $('#f-fortune').value = p.fortune;
-        $('#fld-custom').hidden = true;
-        filled.push('運勢');
+      var filled = [], kept = [];
+      // 空の欄と、前の読み取りで入ったままの欄だけに書く。自分で入れた内容は変えない
+      function put(sel, v, label) {
+        var el = $(sel);
+        if (!v) return;
+        if (el.value && el.value !== state.auto[sel]) { if (el.value !== v) kept.push(label); return; }
+        el.value = state.auto[sel] = v;
+        filled.push(label);
       }
-      if (p.summary && !$('#f-summary').value) { $('#f-summary').value = p.summary; filled.push('総評'); }
-      LABELS.forEach(function (L) {
-        if (p.sections[L.key] && !$('#s-' + L.key).value) {
-          $('#s-' + L.key).value = p.sections[L.key];
-          filled.push(L.label);
-        }
-      });
+      put('#f-shrine', p.shrine, '神社名');
+      put('#f-no', p.no, '番号');
+      put('#f-fortune', p.fortune, '運勢');
+      put('#f-summary', p.summary, '総評');
+      LABELS.forEach(function (L) { put('#s-' + L.key, p.sections[L.key], L.label); });
       fill.style.width = '100%';
-      if (!p.fortune) {
+      var needF = !p.fortune && !$('#f-fortune').value;
+      if (needF) {
         var sel = $('#f-fortune');
         if (sel) { sel.style.outline = '2px solid var(--kin)'; setTimeout(function () { sel.style.outline = ''; }, 6000); }
       }
       msg.textContent = filled.length
         ? '読み取りました：' + filled.join('・') +
-          (p.fortune ? '' : '　※運勢は読めませんでした。選んでください') + '　内容を確かめてください'
+          (needF ? '　※運勢は読めませんでした。選んでください' : '') + '　内容を確かめてください' +
+          (kept.length ? '　（入力済みの' + kept.join('・') + 'は変えていません）' : '')
+        : kept.length ? '入力済みの欄は変えていません：' + kept.join('・')
         : '項目を読み取れませんでした。向きを直すか、明るい場所で撮り直してお試しください';
       renderModels();
-      toast(filled.length ? '読み取りました。内容を確かめてください' : '項目を読み取れませんでした', !filled.length);
+      toast(filled.length ? '読み取りました。内容を確かめてください'
+        : kept.length ? '入力済みの内容をそのまま残しました' : '項目を読み取れませんでした', !filled.length && !kept.length);
     }).catch(function (err) {
       if (job !== state.job) return;
       bar.hidden = true;
@@ -564,7 +586,7 @@
           '<span class="mk-d">' + esc(fmtDate(r.date)) + '</span>' +
           '<span class="mk-s">' + esc(r.shrine || '（神社名なし）') + '</span>' +
           (r.fortune ? '<span class="badge ' + badgeCls(r.fortune) + '">' + esc(r.fortune) + '</span>' : '') +
-          (r.summary ? '<span class="mk-x">' + esc(r.summary.replace(/\n/g, ' ')) + '</span>' : '') +
+          (r.summary ? '<span class="mk-x">' + esc(String(r.summary).replace(/\n/g, ' ')) + '</span>' : '') +
         '</span>';
       b.addEventListener('click', function () { openDetail(r.id); });
       return b;
@@ -741,9 +763,8 @@
   }
 
   function trend(rows) {
-    var ranked = rows.slice().sort(function (a, b) {
-      return String(a.date).localeCompare(String(b.date));
-    }).filter(function (r) { return RANK[r.fortune]; });
+    // rows は新しい順。逆にすれば、同じ日に引いた分も引いた順に並ぶ
+    var ranked = rows.slice().reverse().filter(function (r) { return RANK[r.fortune]; });
     if (ranked.length < 4) return { kind: 'few', n: ranked.length };
     var last = ranked.slice(-3), prev = ranked.slice(-6, -3);
     if (!prev.length) return { kind: 'few', n: ranked.length };
@@ -1207,7 +1228,7 @@
   }
 
   function dataUrlToBlob(d) {
-    return d ? fetch(d).then(function (res) { return res.blob(); }).catch(function () { return null; }) : Promise.resolve(null);
+    return /^data:image\//.test(d || '') ? fetch(d).then(function (res) { return res.blob(); }).catch(function () { return null; }) : Promise.resolve(null);
   }
 
   function importAll(file) {
@@ -1351,6 +1372,7 @@
   /* ───────── タブ ───────── */
 
   function show(name) {
+    newDay();
     $$('.tab').forEach(function (t) { t.classList.toggle('is-on', t.id === 'tab-' + name); });
     $$('.tb').forEach(function (b) { b.classList.toggle('is-on', b.dataset.tab === name); });
     if (name === 'guide') renderGuide();
@@ -1360,9 +1382,19 @@
     window.scrollTo(0, 0);
   }
 
+  /** 開いたまま日をまたいだら、手を付けていない参拝日と「今日の一歩」を今日に合わせる */
+  function newDay() {
+    var d = today();
+    if (d === state.day) return;
+    if ($('#f-date').value === state.day && !$('#f-id').value) $('#f-date').value = d;
+    state.day = d;
+    if ($('#tab-guide').classList.contains('is-on')) renderGuide();
+  }
+
   function reload() {
     return DB.all().then(function (rows) {
       state.records = rows;
+      ready = null; exportLabels();         // 作り置きの控えは、記録が変わったら使わない
       renderStorage();
       renderMove();
       fillFilters();
@@ -1376,7 +1408,8 @@
   function init() {
     initTheme();
     buildSections();
-    $('#f-date').value = today();
+    $('#f-date').value = state.day = today();
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) newDay(); });
 
     $('#pick-camera').addEventListener('change', onPick);
     $('#pick-album').addEventListener('change', onPick);

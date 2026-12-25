@@ -26,7 +26,7 @@ async function runAll() {
 
   async function fresh() {
     const ctx = await browser.newContext({ viewport: { width: 375, height: 812 }, serviceWorkers: 'block' });
-    const page = await ctx.newPage();
+    const page = await ctx.newPage(); page.setDefaultTimeout(8000);
     const errs = [];
     page.on('pageerror', e => errs.push(e.message));
     page.on('dialog', d => d.accept());
@@ -439,6 +439,167 @@ async function runAll() {
   t('Service Workerは外部（Gemini API）への通信を控えない', async () => {
     const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'sw.js'), 'utf8');
     assert.ok(/url\.origin !== self\.location\.origin\) return/.test(src));
+  });
+
+  t('写真の準備が終わる前に「帖に納める」を押しても、写真ごと納まる', async () => {
+    const { ctx, page, errs } = await fresh();
+    // 写真の変換を遅くする（古いiPhoneのまね）
+    await page.evaluate(() => {
+      const orig = HTMLCanvasElement.prototype.toBlob;
+      HTMLCanvasElement.prototype.toBlob = function (cb, ...a) { orig.call(this, b => setTimeout(() => cb(b), 1500), ...a); };
+    });
+    await page.fill('#f-shrine', '伊勢神宮');
+    await page.setInputFiles('#pick-album', { name: 'a.png', mimeType: 'image/png', buffer: await png(page, '#c33') });
+    await page.click('#form button[type="submit"]');
+    await until(page, () => DB.all().then(r => r.length === 1));
+    assert.ok(await page.evaluate(() => DB.all().then(r => !!r[0].photo)), '写真のない記録になった');
+    assert.deepStrictEqual(errs, []);
+    await ctx.close();
+  });
+
+  t('書き込みの最後で失敗したら「納めました」と言わず、入力も残る', async () => {
+    const { ctx, page, errs } = await fresh();
+    await page.evaluate(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (...a) {
+        const rq = put.apply(this, a);
+        if (this.name === 'omikuji') rq.addEventListener('success', () => rq.transaction.abort());
+        return rq;
+      };
+    });
+    await page.fill('#f-shrine', '伊勢神宮');
+    await page.click('#form button[type="submit"]');
+    await page.waitForFunction(() => !document.querySelector('#toast').hidden);
+    assert.doesNotMatch(await page.textContent('#toast'), /納めました/);
+    assert.strictEqual(await page.inputValue('#f-shrine'), '伊勢神宮');
+    assert.deepStrictEqual(errs, []);
+    await ctx.close();
+  });
+
+  t('端末との保存のつながりが切れても、つなぎ直して納まる', async () => {
+    const { ctx, page, errs } = await fresh();
+    await page.evaluate(() => {
+      // iPhoneが裏のアプリの接続を切った状態のまね
+      const tx = IDBDatabase.prototype.transaction; let n = 0;
+      IDBDatabase.prototype.transaction = function (...a) {
+        if (!n++) this.close();
+        return tx.apply(this, a);
+      };
+    });
+    await page.fill('#f-shrine', '伊勢神宮');
+    await page.click('#form button[type="submit"]');
+    await page.waitForFunction(() => /納めました/.test(document.querySelector('#toast').textContent));
+    assert.strictEqual(await page.evaluate(() => DB.all().then(r => r.length)), 1);
+    assert.deepStrictEqual(errs, []);
+    await ctx.close();
+  });
+
+  t('日をまたいで開き直すと参拝日が今日になる（自分で選んだ日付は変えない）', async () => {
+    const ctx = await browser.newContext({ serviceWorkers: 'block' }); const page = await ctx.newPage();
+    await page.addInitScript(() => localStorage.setItem('gsc.tour', '1'));
+    await page.clock.install({ time: new Date(2026, 0, 1, 23, 50) });
+    await page.goto(url);
+    const back = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    assert.strictEqual(await page.inputValue('#f-date'), '2026-01-01');
+    await page.clock.setSystemTime(new Date(2026, 0, 2, 8, 0)); await back();
+    assert.strictEqual(await page.inputValue('#f-date'), '2026-01-02');
+    await page.fill('#f-date', '2025-12-31');
+    await page.clock.setSystemTime(new Date(2026, 0, 3, 8, 0)); await back();
+    assert.strictEqual(await page.inputValue('#f-date'), '2025-12-31');
+    await ctx.close();
+  });
+
+  t('読み取りは自分で選んだ運勢を変えず、撮り直した時は前の読み取り結果だけ入れ替える', async () => {
+    const { ctx, page, errs, api } = await fresh();
+    let shrine = '読み違い神社';
+    api.reply = async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' },
+        body: JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ shrine, rank: '大吉', summary: 'よし', items: {} }) }] } }] }) });
+      return true;
+    };
+    const read = async () => {
+      const got = page.waitForResponse(/generateContent/);
+      await page.click('#btn-ocr'); await got;
+      await page.waitForFunction(() => /読み取りました：|変えていません/.test(document.querySelector('#ocr-msg').textContent) && !document.querySelector('#btn-ocr').disabled);
+    };
+    await pick(page, await png(page, '#c33'));
+    await page.selectOption('#f-fortune', '凶');
+    await read();
+    assert.strictEqual(await page.inputValue('#f-fortune'), '凶');
+    shrine = '正しい神社';
+    await page.fill('#f-summary', '自分で直した');
+    await read();
+    assert.strictEqual(await page.inputValue('#f-shrine'), '正しい神社');
+    assert.strictEqual(await page.inputValue('#f-summary'), '自分で直した');
+    assert.deepStrictEqual(errs, []);
+    await ctx.close();
+  });
+
+  t('1つのモデルが回数制限なら、別のモデルで読み取る', async () => {
+    const { ctx, page, errs, api } = await fresh();
+    let n = 0;
+    api.reply = async (route) => {
+      if (n++) return false;
+      await route.fulfill({ status: 429, headers: { 'access-control-allow-origin': '*' }, body: '{"error":{"message":"quota"}}' });
+      return true;
+    };
+    await pick(page, await png(page, '#c33'));
+    await page.click('#btn-ocr');
+    await page.waitForFunction(() => /読み取りました：/.test(document.querySelector('#ocr-msg').textContent));
+    assert.strictEqual(n, 2);
+    assert.deepStrictEqual(errs, []);
+    await ctx.close();
+  });
+
+  t('返事が途中で止まっても、60秒で知らせてボタンが戻る', async () => {
+    const { ctx, page, errs } = await fresh();
+    await pick(page, await png(page, '#c33'));
+    await page.clock.install();
+    await page.evaluate(() => {
+      window.fetch = (u, o) => Promise.resolve({ ok: true, status: 200, json: () => new Promise((_, no) => o.signal.addEventListener('abort', () => no(new DOMException('x', 'AbortError')))) });
+    });
+    await page.click('#btn-ocr');
+    await page.waitForFunction(() => /送っています/.test(document.querySelector('#ocr-msg').textContent));
+    await page.clock.fastForward(61000);
+    await page.waitForFunction(() => /時間内に/.test(document.querySelector('#toast').textContent), null, { timeout: 4000 });
+    assert.strictEqual(await page.isDisabled('#btn-ocr'), false);
+    assert.deepStrictEqual(errs, []);
+    await ctx.close();
+  });
+
+  t('控えの写真の欄に外部のURLがあっても、取りに行かない', async () => {
+    const { ctx, page, errs } = await fresh();
+    const out = []; page.on('request', r => { if (/example/.test(r.url())) out.push(r.url()); });
+    await page.setInputFiles('#btn-import', { name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ records: [{ date: '2026-01-02', shrine: 'S', summary: 5, photoData: 'https://example.com/x.png' }] })) });
+    await page.waitForFunction(() => /1件を読み込みました/.test(document.querySelector('#toast').textContent));
+    assert.deepStrictEqual(out, []);
+    await page.click('.tb[data-tab="list"]');
+    assert.strictEqual(await page.locator('.mk').count(), 1);
+    assert.deepStrictEqual(errs, []);
+    await ctx.close();
+  });
+
+  t('更新直後に新旧の画面が混ざらない（番号がそろい、欠けたまま入れ替わらない）', async () => {
+    const fs = require('fs'), path = require('path'), rd = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+    const v = rd('sw.js').match(/goshinsencho-v(\d+)/)[1];
+    const files = [...rd('index.html').matchAll(/(?:src|href)="(\w+\.(?:js|css)(?:\?[^"]*)?)"/g)].map(m => m[1]);
+    assert.strictEqual(files.length, 5);
+    files.forEach(f => { assert.ok(f.endsWith('?v=' + v), f); });
+    // 準備の途中で1つ取れなかったら、新しい版に入れ替えない
+    const own = await start(0), h = own.listeners('request')[0];
+    let block = true;
+    own.removeAllListeners('request');
+    own.on('request', (q, r) => { if (block && /ocr\.js/.test(q.url)) { r.writeHead(500); return r.end(); } h(q, r); });
+    const ctx = await browser.newContext(), page = await ctx.newPage();
+    await page.goto('http://127.0.0.1:' + own.address().port + '/manifest.json');
+    const go = () => page.evaluate(async () => {
+      const r = await navigator.serviceWorker.register('/sw.js'), w = r.installing;
+      return new Promise(ok => { w.onstatechange = () => { if (/activated|redundant/.test(w.state)) ok(w.state); }; });
+    });
+    assert.strictEqual(await go(), 'redundant');
+    block = false;
+    assert.strictEqual(await go(), 'activated');
+    await ctx.close(); own.closeAllConnections(); own.close();
   });
 
   await runAll();

@@ -216,18 +216,18 @@
         // 考えてから答えるモデルは、考えた分も上限に数えられるため広めに取る
         generationConfig: { temperature: 0.1, maxOutputTokens: 8192, responseMimeType: 'application/json' }
       })
+    }).then(function (r) {
+      // 本文を受け取り終えるまでを時間に含める（途中で止まる電波で待ち続けないように）
+      if (r.ok) return r.json().then(function (j) { return { json: j }; });
+      return r.text().catch(function () { return ''; }).then(function (b) { return { bad: explain(r.status, b) }; });
     }).catch(function () {
       clearTimeout(timer);
       throw new Error(late ? '時間内に読み取れませんでした。もう一度お試しください'
                            : '通信できませんでした。電波の良い場所でお試しください');
-    }).then(function (r) {
+    }).then(function (x) {
       clearTimeout(timer);
-      if (!r.ok) {
-        return r.text().catch(function () { return ''; }).then(function (b) {
-          throw err(explain(r.status, b));
-        });
-      }
-      return r.json();
+      if (x.bad) throw err(x.bad);
+      return x.json;
     });
   }
 
@@ -273,8 +273,8 @@
               // モデル都合（提供終了・無料枠0）なら次の候補へ
               var skip = (e.status === 404) || (e.status === 429 && String(e.quota) === '0');
               if (skip) return step(i + 1);
-              // Google側の混雑なら、別のモデルを2つまで試す
-              if (e.status >= 500 && busy < 2 && i + 1 < list.length) { busy++; return step(i + 1); }
+              // Google側の混雑や回数制限（モデルごとに別枠）なら、別のモデルを2つまで試す
+              if ((e.status >= 500 || e.status === 429) && busy < 2 && i + 1 < list.length) { busy++; return step(i + 1); }
               throw e;
             });
           };
@@ -294,7 +294,7 @@
             : '読み取り結果が空でした。手で入力してください');
         }
         var obj;
-        try { obj = toJson(text); }
+        try { obj = toJson(text); if (!obj || typeof obj !== 'object') throw 0; }
         catch (e) { throw new Error('読み取り結果を解釈できませんでした。手で入力してください'); }
         report(100, '読み取りました');
         var out = shape(obj);
